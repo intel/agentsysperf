@@ -41,3 +41,15 @@ Output goes to `/tmp/agentsysperf_scaling/all_results.json` and renders in the d
 | `analysis.py` | Scaling curves, inflection detection |
 | `plotting.py` | Charts: throughput, IPC, LLC MPKI |
 | `run_experiment.py` | CLI entry point (--quick / --medium / --full) |
+
+## experiments/flat_capacity/
+
+How many Cloud Hypervisor agent sandboxes a CXL server holds in Flat Memory Mode against DRAM only, and what their tool steps cost there. A wrapper around the internal agentic-sandboxes repo: it pins that repo, runs its cells per memory layout and writes them in the scaling experiment's shape.
+
+```bash
+experiments/flat_capacity/run.sh fetch kernel     # then reboot into the mm_offload kernel
+experiments/flat_capacity/run.sh build check
+experiments/flat_capacity/run.sh run report       # 3 workloads x dramonly, flat
+```
+
+See `experiments/flat_capacity/README.md`.
