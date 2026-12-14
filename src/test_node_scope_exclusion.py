@@ -31,7 +31,6 @@ import pytest
 from src.measurements.l1_subspan import L1SubSpanMeasurement
 from src.measurements.l1_system import L1SystemMeasurement
 from src.measurements.l3_perf import L3PerfMeasurement
-from src.measurements.perfspect import PerfSpectMeasurement
 from src.run_driver import (
     RunConfig,
     _compute_coverage,
@@ -51,7 +50,6 @@ class _Probe:
 def test_node_wide_probes_declare_it_and_the_process_probe_does_not():
     assert L1SystemMeasurement.node_scoped is True
     assert L3PerfMeasurement.node_scoped is True
-    assert PerfSpectMeasurement.node_scoped is True
     assert getattr(L1SubSpanMeasurement, "node_scoped", False) is False
 
 

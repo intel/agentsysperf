@@ -137,7 +137,7 @@ run_density() {
 
 echo "Multi-Agent Density Test"
 echo "Date: $(date -Iseconds)"
-echo "Hardware: Xeon 6787P, NUMA node 1 (CPUs 43-85)"
+echo "Hardware: $(lscpu | sed -n 's/^Model name: *//p' | head -1), NUMA node 1 (CPUs 43-85)"
 echo ""
 
 # Start replay proxy

@@ -21,8 +21,10 @@ from pathlib import Path
 
 import pytest
 
-from src.measurements.perfspect import measurement as ps
-from src.measurements.perfspect.measurement import PerfSpectMeasurement
+pytest.importorskip("agentsysperf_intel")
+
+from agentsysperf_intel.measurements.perfspect import measurement as ps
+from agentsysperf_intel.measurements.perfspect.measurement import PerfSpectMeasurement
 
 
 @pytest.fixture

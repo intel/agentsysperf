@@ -52,7 +52,7 @@ def generate_title_slide(prs, run_id: str, store: SQLiteResultStore):
     tasks = store.query_tasks(run_id)
     passed = sum(1 for t in tasks if t['passed'])
 
-    subtitle_text = f"""Intel Xeon EMR Benchmark Report
+    subtitle_text = f"""CPU Benchmark Report
 
 Run ID: {run_id}
 Tasks: {len(tasks)} total, {passed} passed

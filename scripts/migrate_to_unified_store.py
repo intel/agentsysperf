@@ -15,7 +15,7 @@ Idempotent, fail-loud, and SAFE BY DEFAULT:
   - Never mutates originals: every source DB/JSON is opened READ-ONLY and copied
     into a FRESH $AGENTSYSPERF_HOME store. md5 of each source is checked before/after.
   - Source roots are CALLER-PROVIDED (--source-root, repeatable). Default is the
-    repo's docs/* (the demo corpus). The colleague's GNR runs live elsewhere —
+    repo's docs/* (the demo corpus). Runs from other hosts live elsewhere —
     point --source-root at their paths.
   - HARD RULE: never reads/writes harness/results or wss_orchestration_example
     (excluded explicitly).

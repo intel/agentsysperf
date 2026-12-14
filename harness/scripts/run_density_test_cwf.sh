@@ -7,9 +7,9 @@
 #
 #============================ end_copyright_notice =============================
 
-# Multi-agent density test — Clearwater Forest (288 cores, 3 NUMA nodes, no SMT).
+# Multi-agent density test — 288-core E-core host (3 NUMA nodes, no SMT).
 #
-# Ported from run_density_test.sh (Xeon 6787P / GNR SNC3, 2026-05-21), which is
+# Ported from run_density_test.sh (2S x 86-core SMT host, 4 NUMA nodes, 2026-05-21), which is
 # the script that produced harness/results/density_test/. That script's three
 # load-bearing decisions are preserved verbatim, because they are the reason it
 # produced a real curve where src/sweep/harbor_sweep.py cannot:
@@ -27,20 +27,20 @@
 #      (sepint5) is loaded; -C and -a still work.
 #
 # WHAT CHANGED FOR THIS HOST
-#   - CPU range: GNR node1 was 43-85 (43 cores). CWF nodes are 0-95 / 96-191 /
+#   - CPU range: the original host's node1 was 43-85 (43 cores). This host's nodes are 0-95 / 96-191 /
 #     192-287 (96 cores each, no SMT, so no HT siblings to co-schedule).
 #   - Agent: `-a oracle` instead of terminus-2 + replay proxy. The oracle agent
 #     runs each task's own solution/solve.sh: deterministic, no LLM, no network,
 #     $0. Measured on overfull-hbox: reward 1.0, 123.7s/trial, of which
 #     agent_execution 68.9s (55.7%) is real local CPU work.
-#     Use REPLAY=1 to fall back to the GNR-style terminus-2 + replay-proxy path.
+#     Use REPLAY=1 to fall back to the original terminus-2 + replay-proxy path.
 #   - Paths are repo-relative rather than absolute per-user paths.
 #   - Densities extend past 16, and a hard ceiling guard is enforced (see below).
 #
 # CEILING: Docker's default address pool allows ~28 concurrent compose projects
 # on this host (/etc/docker/daemon.json is absent). harbor creates one project
 # per trial, so N>27 fails with "all predefined address pools have been fully
-# subnetted". The GNR run topped out at 16 and never hit this. To go higher, add
+# subnetted". The original run topped out at 16 and never hit this. To go higher, add
 #   {"default-address-pools":[{"base":"10.200.0.0/14","size":24}]}
 # to /etc/docker/daemon.json and restart dockerd. Do NOT use 10.0.0.0/8 — on a
 # host whose own LAN falls inside it (as this one's does) that blackholes SSH.
@@ -77,7 +77,7 @@ fi
 # after configuring default-address-pools (see header).
 MAX_CONCURRENCY="${MAX_CONCURRENCY:-27}"
 
-# Exactly 4 core events, because CWF exposes exactly 4 generic PMCs
+# Exactly 4 core events, because this host's E-cores expose exactly 4 generic PMCs
 # (/sys/bus/event_source/devices/cpu/caps/ -> 4). Asking for more forces the
 # kernel to time-slice: measured 64% enabled with 10 events, 81% with 4 while
 # another session ran, 100% with 4 alone. A multiplexed counter is a scaled
@@ -166,7 +166,7 @@ mkdir -p "$OUTDIR"
 COMPOSE="$OUTDIR/cpuset_node${NODE}.yml"
 # The singular `cpuset` key is what Compose v5 accepts; cpuset_cpus/cpuset_mems
 # are rejected. This is the same mechanism harness/configs/numa_node1.yml used
-# on GNR, where CpusetCpus=43-85 was verified in the container.
+# on the original host, where CpusetCpus=43-85 was verified in the container.
 cat > "$COMPOSE" <<EOF
 services:
   main:
@@ -555,7 +555,7 @@ point = {
 # measured 47% enabled on this host, i.e. each value is a scaled estimate from
 # under half the window. Publishing counters without that fraction is how a
 # multiplexed reading gets mistaken for a direct one. `<not supported>` events
-# (L1-dcache-load-misses on CWF E-cores) are recorded as None, never 0.
+# (L1-dcache-load-misses on E-cores) are recorded as None, never 0.
 perf_csv = f"{cell}/perf.csv"
 counters, enabled = {}, []
 try:

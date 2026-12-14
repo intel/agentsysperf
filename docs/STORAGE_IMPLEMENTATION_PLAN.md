@@ -206,7 +206,7 @@ JSON `payload`/`extra`, promote-when-hot.
 ### P10 — Idempotent backfill, parity gate, THEN flips
 - `scripts/migrate_to_unified_store.py`: idempotent, **fail-loud**, takes
   **caller-provided `--source-root` (repeatable) / glob** — NOT a hardcoded `docs/*`
-  (colleague GNR runs live at unknown paths). **Dry-run by default:** scan roots,
+  (runs from other hosts live at unknown paths). **Dry-run by default:** scan roots,
   report every DB + JSON dir with table/row counts + detected format, migrate
   nothing until `--apply`. Reads every source **`read_only=True`** and copies into a
   **fresh** `$AGENTSYSPERF_HOME` store — **originals byte-identical** (md5 pre/post
@@ -232,15 +232,15 @@ JSON `payload`/`extra`, promote-when-hot.
   full-stack render identical from the single store; HARD RULES — assert
   `harness/results/`, `wss_orchestration_example/` untouched.
 
-### Colleague / GNR existing-runs migration (decided 2026-06-11)
+### Existing-runs migration from other hosts (decided 2026-06-11)
 
 Three data populations, three answers:
 
-1. **`harness/results/` (GNR baselines, 18+ datasets):** Harbor-format JSON/CSV/txt,
+1. **`harness/results/` (reference-host baselines, 18+ datasets):** Harbor-format JSON/CSV/txt,
    NOT agentsysperf SQLite/MeasurementRecord data. **Never read or written** by any
    phase (HARD RULE + format mismatch). Keeps working unchanged — cannot break
    because the storage code never opens it.
-2. **Existing `agentsysperf_results.db` files (incl. colleague's GNR DBs):** verified
+2. **Existing `agentsysperf_results.db` files (incl. DBs from other hosts):** verified
    on copies of all 9 local DBs — P0–P1 auto-migration upgrades them to
    `user_version=2` + adds `measurements` with **zero row loss, no FK failures**.
    Sweep DBs are the exception (dangling `run_id=sweep_id` verdict rows) — fixed by
@@ -253,8 +253,8 @@ Three data populations, three answers:
   source `read_only=True`, copies into a **fresh** canonical store, leaves each
   original DB **byte-identical** (verified via md5 pre/post). Originals stay as a
   fallback. No in-place upgrade of colleague data.
-- **Source roots are CALLER-PROVIDED, not assumed `docs/*`.** The colleague's GNR
-  runs live at unknown paths (their `$AGENTSYSPERF_HOME`, `/tmp`, or `--output` dirs).
+- **Source roots are CALLER-PROVIDED, not assumed `docs/*`.** Runs from other
+  hosts live at unknown paths (their `$AGENTSYSPERF_HOME`, `/tmp`, or `--output` dirs).
   The migrate CLI takes `--source-root <path> [...]` (repeatable) / a glob, and
   defaults to a **dry-run discovery mode**: scan the roots, report every DB + JSON
   dir found with table/row counts and detected format, and migrate nothing until

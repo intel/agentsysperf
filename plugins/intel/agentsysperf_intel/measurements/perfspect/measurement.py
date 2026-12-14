@@ -409,6 +409,13 @@ class PerfSpectMeasurement:
 
     def _check_available(self) -> bool:
         """Check if PerfSpect can run on this system."""
+        from src.platform import vendor_gate
+
+        not_here = vendor_gate("intel")
+        if not_here:
+            # Intel TMA formulas on another vendor's PMU would be wrong numbers.
+            logger.info("PerfSpect unavailable: %s", not_here)
+            return False
         if not self._perfspect_path:
             logger.warning("PerfSpect binary not found - check search paths with --verbose")
             return False

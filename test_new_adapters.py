@@ -38,7 +38,9 @@ def test_openclaw():
 
 def test_swe_bench():
     print("\n=== Testing SWE-Bench Adapter ===")
-    adapter = SWEBenchAdapter()
+    # Protocol smoke only: built-in samples, explicitly requested. They are
+    # not runnable SWE-bench tasks and are never scored.
+    adapter = SWEBenchAdapter(use_sample_instances=True)
     invoker = NoOpAgentInvoker()
 
     tasks = list(adapter.list_tasks(limit=2))
@@ -49,9 +51,10 @@ def test_swe_bench():
         print(f"Repo: {task.extra['repo']}")
         print(f"Problem: {task.extra['problem_statement'][:80]}...")
 
-        result = adapter.run_task(task, agent_invoker=invoker)
-        print(f"Result: passed={result.passed}, score={result.reward:.2f}")
-        print(f"Tests: {result.extra.get('tests_passed', 0)}/{result.extra.get('tests_total', 0)}")
+        try:
+            adapter.run_task(task, agent_invoker=invoker)
+        except RuntimeError as e:  # samples are listable, not runnable
+            print(f"Run refused as expected: {e}")
 
     adapter.teardown()
     print("✓ SWE-Bench adapter working")
@@ -59,7 +62,7 @@ def test_swe_bench():
 
 def test_tau_bench():
     print("\n=== Testing Tau-Bench Adapter ===")
-    adapter = TauBenchAdapter(domain="all")
+    adapter = TauBenchAdapter(domain="all", use_sample_tasks=True)
     invoker = NoOpAgentInvoker()
 
     tasks = list(adapter.list_tasks(limit=3))
@@ -70,9 +73,10 @@ def test_tau_bench():
         print(f"Domain: {task.extra['domain']}")
         print(f"Request: {task.extra['customer_request'][:80]}...")
 
-        result = adapter.run_task(task, agent_invoker=invoker)
-        print(f"Result: passed={result.passed}, score={result.reward:.2f}")
-        print(f"Actions: {result.extra.get('actions_taken', [])}")
+        try:
+            adapter.run_task(task, agent_invoker=invoker)
+        except RuntimeError as e:  # samples are listable, not runnable
+            print(f"Run refused as expected: {e}")
 
     adapter.teardown()
     print("✓ Tau-Bench adapter working")

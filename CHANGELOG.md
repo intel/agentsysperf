@@ -1,5 +1,110 @@
 # Changelog
 
+## Unreleased
+
+Addresses a partner review of 1.0.1 (replay validity, platform coverage,
+uncontrolled fallbacks, vendor-specific content, integration depth). Several
+changes make previously "passing" results fail or become unscored; that is
+intended.
+
+### Changed — replay validity
+
+- **Replay checks every turn's observation.** Record mode stores a canonical
+  fingerprint of the command output the agent saw before each turn; replay
+  compares this host's output against it (timing figures, IDs and progress
+  bars masked). A failed or unfinished command diverges: `--on-divergence
+  abort` (default) fails the trial with a permanent `422 replay divergence`;
+  `flag` continues. Any divergence stamps the run `status=invalid` (sweep
+  cells `replay_valid=false`). Per-trial results: `GET /replay/stats`.
+- **Legacy fixtures are refused** for replay (no fingerprints, so validity
+  cannot be checked) unless `--allow-unverified-fixture`; such runs are
+  stored invalid/unverified. **Re-record existing fixtures.**
+- **Terminus-2 command waits:** `sweep run --command-wait completion` runs a
+  Terminus-2 subclass that waits for each shell command to finish instead of
+  sleeping the recorded `duration`. Fixtures record the mode and replay
+  refuses a mismatch. Scripted fixed-wait seconds are recorded per turn and
+  totalled in the replay report.
+
+### Changed — no uncontrolled fall-back
+
+- **Terminal-Bench:** a task with no sandbox is refused
+  (`HostExecutionRefused`) instead of running LLM-generated commands on the
+  host. Opt in with `allow_host_exec=True` or `AGENTSYSPERF_ALLOW_HOST_EXEC=1`.
+  A setup step that cannot execute is fatal, not skipped. A task whose oracle
+  produced no verdict is **unscored** (`extra.scored=false`) and no longer
+  passes on the agent's self-report.
+- **SWE-bench:** passes only when the SWE-bench harness resolves the patch
+  (FAIL_TO_PASS / PASS_TO_PASS run in the evaluation image); "a patch exists"
+  is no longer a pass or half credit. Missing mini-swe-agent or dataset
+  raises; sample instances need `use_sample_instances=True` and are never
+  scored. Image names follow the host architecture.
+- **tau-bench:** passes only on tau2's reward 1.0 on every trial; a clean
+  exit with reward 0 fails. Missing tau2 raises (the fallback passed any
+  reply that did not crash). Results files are unique per run, so
+  `--auto-resume` cannot re-score a previous run's simulations.
+- Runs report `unscored` tasks separately from passes and failures.
+
+### Changed — vendor-neutral core and controlled tuning
+
+- **`agentsysperf run --profile NAME`:** checks ISA and declared host state
+  (governor, THP, NUMA balancing, hugepages, boost, SMT; read-only) and that
+  engagement counters are advertised, before any task; samples engagement
+  during the run; aborts or stamps the run invalid (exit 2). Runs without
+  `--profile` are recorded as `tuning_control.mode=uncontrolled` with a host
+  state snapshot.
+- New vendor-neutral `tuned_host` peak profile; `base` now targets the
+  platform's default ISA (was AVX-512). The five AMX profiles are tagged
+  `vendor="intel"`; `profiles list` shows vendor and host-state columns.
+- Analyzer recommendations no longer advise Xeon SKUs or name AMX as the
+  generic compute remedy; cache partitioning names resctrl (Intel RDT, AMD
+  PQoS, Arm MPAM).
+- `examples/tb2_workload_selection.txt` drops "Xeon EMR advantages to
+  highlight in report"; the reference host is described as context, not a
+  selection criterion.
+
+### Fixed — platform detection
+
+- **Arm hosts are identified** from `CPU implementer` / `CPU part` (Neoverse
+  N1/N2/N3/V1/V2/V3, AmpereOne, TaiShan v110); SVE/SVE2/SME detected. Arm
+  `lscpu` cluster topology handled. No bandwidth peak is invented for Arm.
+- **AMD L3** counts every L3 instance (one per CCX) instead of `cpu0 x
+  sockets`, which under-reported EPYC L3 by 8-16x.
+- AMD microarchitecture from CPUID family/model (Milan, Genoa, Bergamo/Siena,
+  Turin, Turin dense); **9B14 is Genoa** (was labelled Zen 5); Turin peak
+  estimate uses DDR5-6000 (was DDR5-4800); no estimate where CPUID cannot
+  tell 12-channel Bergamo from 6-channel Siena.
+- The dashboard no longer claims "Works on Intel Xeon, AMD EPYC and ARM
+  Neoverse"; it shows the detected platform and which layers are portable.
+  The README states that end-to-end agentic runs are validated on x86_64
+  only.
+
+### Changed — vendor plugins
+
+- Intel-only code moved out of the core into **`plugins/intel`**
+  (`agentsysperf-intel`): the `perfspect` measurement, the five AMX /
+  oneDNN / OpenVINO / QAT profiles (`amx_only`, `amx_onednn`,
+  `amx_numa_hugepages`, `full_xeon`, `openvino_xeon`) and the Intel-branded
+  `xeon_pptx` PowerPoint deck. It registers the same entry-point names, so
+  `pip install -e plugins/intel` restores the previous behaviour on Intel
+  hosts. **Without it, the core lists no Intel components and
+  `report --format pptx` asks you to install the plugin.** Imports move from
+  `src.measurements.perfspect`, `src.reporting.xeon_pptx` and
+  `src.optimization_profiles.{AMX*,FullXeon*,OpenVINOXeon*}` to
+  `agentsysperf_intel.*`.
+- New **`plugins/amd`** and **`plugins/arm`** scaffolds (`agentsysperf-amd`,
+  `agentsysperf-arm`): installable, vendor-gated, registering no components
+  until one is validated on that vendor's silicon.
+- PerfSpect now reports itself unavailable on non-Intel hosts.
+- `agentsysperf report --format F` picks any installed report-generator
+  plugin that produces `F` (`--generator NAME` when several do).
+- Core helpers `PlatformInfo.vendor_family` and `src.platform.vendor_gate()`.
+
+### Added — integration
+
+- `agentsysperf run -b NAME` runs **any installed benchmark adapter** via the
+  `agentsysperf.benchmarks` entry points (previously only `synthetic_cpu` and
+  `terminal-bench`); constructor arguments via `-A KEY=VALUE`.
+
 ## 1.0.1
 
 A maintenance release of 1.0.0: bug fixes, refreshed dependency pins and

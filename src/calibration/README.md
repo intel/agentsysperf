@@ -94,7 +94,7 @@ All 3 tasks correctly classify as **io_bound** (confidence=0.85):
 
 ## Re-Calibration
 
-To update thresholds after hardware changes (new Xeon generation, different PMU characteristics):
+To update thresholds after hardware changes (new CPU generation or vendor, different PMU characteristics):
 
 1. Update archetypes if workload mix changed
 2. Re-run collection: `python -m src.calibration.collect ...`

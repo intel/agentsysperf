@@ -1,7 +1,7 @@
 # Plan: Phase-Categorized Metrics/Timeline (Feature A) + L2 Flame Graphs (Feature B)
 
 **Status:** proposal · **Date:** 2026-06-05
-**Inputs:** 3 expert agents (Xeon-perf, agentic-observability, adversarial sanity check).
+**Inputs:** 3 expert agents (CPU-perf, agentic-observability, adversarial sanity check).
 The sanity review materially changed this plan — both features are de-scoped from
 the raw expert proposals. Read the "Why" notes; they're load-bearing.
 

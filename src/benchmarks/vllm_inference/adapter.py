@@ -266,7 +266,17 @@ class VLLMInferenceAdapter:
         self._model = model
         self._mode = mode
         self._server_url = server_url or "http://localhost:8000"
-        self._docker_image = docker_image or "vllm/vllm-openai-cpu:latest-x86_64"
+        if docker_image is None:
+            import platform as _platform
+            if _platform.machine().lower() not in ("x86_64", "amd64"):
+                # The default image is x86_64-only; running it here would
+                # mean emulation (or a failed pull), not this CPU.
+                raise ValueError(
+                    f"no default vLLM CPU image for {_platform.machine()}; "
+                    f"pass docker_image= an image built for this architecture"
+                )
+            docker_image = "vllm/vllm-openai-cpu:latest-x86_64"
+        self._docker_image = docker_image
         self._dtype = dtype
         self._kv_cache_gb = kv_cache_gb
         self._tensor_parallel = tensor_parallel

@@ -55,6 +55,9 @@ def test_replay_accepts_valid_fixture(tmp_path):
         "wants_stream": False,
         "response": {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
         "recorded_at": 0,
+        "observation": "task prompt",
+        "observation_sha": "0" * 64,
+        "command_wait": "agent",
     }
     fix.write_text(json.dumps(entry) + "\n")
     cm = _maybe_proxy(RunConfig(benchmark="terminal-bench", replay_mode="replay", fixture=fix))
@@ -87,3 +90,41 @@ def test_record_upstream_key_from_env(tmp_path, monkeypatch):
         benchmark="terminal-bench", replay_mode="record",
         fixture=tmp_path / "out.jsonl", upstream="https://gw.example/v1"))
     assert cm.upstream_key == "real-token-xyz", "real upstream credential not threaded to proxy"
+
+
+def test_replay_refuses_legacy_fixture_without_observations(tmp_path):
+    fix = tmp_path / "legacy.jsonl"
+    fix.write_text(json.dumps({
+        "trial_key": "abc123def4567890", "turn": 0, "latency_ms": 1,
+        "wants_stream": False, "recorded_at": 0,
+        "response": {"choices": [{"message": {"role": "assistant", "content": "x"}}]},
+    }) + "\n")
+    with pytest.raises(ValueError, match="no observation fingerprint"):
+        _maybe_proxy(RunConfig(benchmark="terminal-bench", replay_mode="replay", fixture=fix))
+    cm = _maybe_proxy(RunConfig(benchmark="terminal-bench", replay_mode="replay",
+                                fixture=fix, allow_unverified_fixture=True))
+    assert cm.allow_unverified_fixture is True
+
+
+def test_replay_refuses_command_wait_mismatch(tmp_path):
+    fix = tmp_path / "fixed.jsonl"
+    fix.write_text(json.dumps({
+        "trial_key": "abc123def4567890", "turn": 0, "latency_ms": 1,
+        "wants_stream": False, "recorded_at": 0, "observation": "p",
+        "observation_sha": "0" * 64, "command_wait": "fixed",
+        "response": {"choices": [{"message": {"role": "assistant", "content": "x"}}]},
+    }) + "\n")
+    with pytest.raises(ValueError, match="command_wait"):
+        _maybe_proxy(RunConfig(benchmark="terminal-bench", replay_mode="replay", fixture=fix))
+
+
+def test_divergence_report_marks_run_invalid():
+    from src.run_driver import _replay_invalid_reasons
+
+    assert _replay_invalid_reasons({"diverged_trials": [], "unverified_trials": []}) == []
+    reasons = _replay_invalid_reasons({
+        "diverged_trials": ["t1"], "unverified_trials": [],
+        "trials": {"t1": {"first_diverged_turn": 3, "min_similarity": 0.4}},
+    })
+    assert "turn 3" in reasons[0]
+    assert _replay_invalid_reasons(None)

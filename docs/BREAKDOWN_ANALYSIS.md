@@ -139,7 +139,7 @@ poetry run agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_tb2
 
 **Expected results (gpt-4o-mini hosted):**
 - Inference: 95-99% (network latency to OpenAI)
-- Execution: 0.5-2% (shell commands fast on modern Xeon)
+- Execution: 0.5-2% (shell commands fast on modern server CPUs)
 - Orchestration: 0.5-3% (LiteLLM + ReACT parser)
 
 **CPU classification:** All tasks `io_bound` (low CPU utilization during inference wait)

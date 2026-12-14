@@ -107,7 +107,7 @@ class CPUBoundAnalyzer:
                     "High LLC miss rate + high cache miss % → memory bandwidth bottleneck",
                     "Enable hugepages (2M) to reduce TLB misses",
                     "Apply NUMA pinning to reduce remote memory access",
-                    "Consider Xeon SKU with higher memory bandwidth (DDR5-4800+)",
+                    "Consider a SKU with more memory channels or faster DRAM (higher per-socket bandwidth)",
                 ]
             elif cpu_utilization >= 0.94:
                 # High CPU utilization without high LLC miss → core-bound
@@ -116,7 +116,7 @@ class CPUBoundAnalyzer:
                 recommendations = [
                     "High CPU utilization → execution ports saturated",
                     "Higher core count or frequency will improve throughput",
-                    "Consider Xeon P-core SKU for sustained compute workloads",
+                    "Prefer SKUs with higher sustained per-core performance for this phase",
                 ]
             else:
                 # Low CPU utilization → I/O-bound or frontend-starved.

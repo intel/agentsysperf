@@ -338,7 +338,7 @@ def analyze_results(ctx: RunContext) -> None:
     print()
 
     # Solutions
-    print("PER-PHASE SOLUTIONS (Intel Xeon optimization targets):")
+    print("PER-PHASE SOLUTIONS (CPU optimization targets):")
     for phase, solutions in result.evidence["phase_solutions"].items():
         if solutions:
             print(f"  {phase}: {'; '.join(solutions)}")

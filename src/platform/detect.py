@@ -20,7 +20,10 @@ Detection sources (in preference order):
 3. MLC baseline (if available — most accurate for BW)
 4. Conservative defaults (when detection fails)
 
-Supports: Intel Xeon, AMD EPYC, ARM Neoverse, and generic x86_64/aarch64.
+Identification: Intel and AMD by CPUID family/model (then SKU string);
+Arm by MIDR implementer/part from /proc/cpuinfo. An unrecognised part is
+reported as unknown, never guessed. Detection is not the same as support:
+which measurement layers work on a host is reported per run (coverage line).
 """
 
 from __future__ import annotations
@@ -58,6 +61,10 @@ class PlatformInfo:
     cpu_model: int = 0
     cpu_stepping: int = 0
 
+    # Raw MIDR identity (Arm). 0 when unavailable (x86).
+    cpu_implementer: int = 0
+    cpu_part: int = 0
+
     # Topology
     physical_cores: int = 0
     logical_cpus: int = 0
@@ -89,7 +96,11 @@ class PlatformInfo:
     # Capabilities
     has_amx: bool = False
     has_avx512: bool = False
-    has_avx2: bool = True
+    has_avx2: bool = False
+    # Arm ISA extensions (from the cpuinfo "Features" line).
+    has_sve: bool = False
+    has_sve2: bool = False
+    has_sme: bool = False
     has_numa: bool = False
 
     # Raw data for debugging
@@ -134,8 +145,20 @@ class PlatformInfo:
         return self.vendor == "AuthenticAMD"
 
     @property
+    def vendor_family(self) -> str:
+        """``"intel"`` | ``"amd"`` | ``"arm"`` | ``"unknown"`` — the key vendor
+        plugins gate on (see :func:`src.platform.vendor_gate`)."""
+        if self.is_intel:
+            return "intel"
+        if self.is_amd:
+            return "amd"
+        if self.is_arm:
+            return "arm"
+        return "unknown"
+
+    @property
     def is_arm(self) -> bool:
-        return "aarch64" in self.vendor.lower() or "arm" in self.vendor.lower()
+        return self.vendor in _ARM_IMPLEMENTERS.values() or self.vendor == "ARM"
 
 
 # Module-level cache
@@ -213,8 +236,24 @@ def _detect_cpu(info: PlatformInfo) -> None:
                 info.cpu_model = _safe_int(value)
             elif key == "stepping" and not info.cpu_stepping:
                 info.cpu_stepping = _safe_int(value)
+            elif key == "CPU implementer" and not info.cpu_implementer:
+                info.cpu_implementer = _safe_int(value, base=16)
+            elif key == "CPU part" and not info.cpu_part:
+                info.cpu_part = _safe_int(value, base=16)
     except IOError:
         pass
+
+    # aarch64 /proc/cpuinfo carries no vendor_id / model name: identity is the
+    # MIDR implementer + part. Without this the vendor stayed "unknown" and no
+    # Arm host was ever identified.
+    if info.vendor == "unknown" and info.cpu_implementer:
+        info.vendor = _ARM_IMPLEMENTERS.get(info.cpu_implementer, "ARM")
+        core = _ARM_PARTS.get((info.cpu_implementer, info.cpu_part))
+        if info.model_name == "unknown":
+            info.model_name = core or (
+                f"Arm implementer 0x{info.cpu_implementer:02x} "
+                f"part 0x{info.cpu_part:03x}"
+            )
 
     # Identify microarchitecture: CPUID family/model first (works on hosts
     # whose model_name is a generic placeholder, e.g. "Intel(R) Processor"),
@@ -224,6 +263,8 @@ def _detect_cpu(info: PlatformInfo) -> None:
         info.model_name,
         family=info.cpu_family,
         model=info.cpu_model,
+        implementer=info.cpu_implementer,
+        part=info.cpu_part,
     )
 
 
@@ -233,17 +274,29 @@ def _detect_topology(info: PlatformInfo) -> None:
         result = subprocess.run(
             ["lscpu"], capture_output=True, text=True, timeout=5
         )
+        cores_per_socket = 0
+        clusters = 0
+        sockets_reported = 0
         for line in result.stdout.splitlines():
-            if line.startswith("CPU(s):"):
-                info.logical_cpus = int(line.split(":")[1].strip())
-            elif "Core(s) per socket:" in line:
-                cores_per_socket = int(line.split(":")[1].strip())
-            elif "Socket(s):" in line:
-                info.sockets = int(line.split(":")[1].strip())
-            elif "NUMA node(s):" in line:
-                info.numa_nodes = int(line.split(":")[1].strip())
+            key, _, value = line.partition(":")
+            key, value = key.strip(), value.strip()
+            if key == "CPU(s)":
+                info.logical_cpus = _safe_int(value)
+            elif key in ("Core(s) per socket", "Core(s) per cluster"):
+                # Arm lscpu often reports clusters instead of sockets.
+                cores_per_socket = _safe_int(value)
+            elif key == "Socket(s)":
+                sockets_reported = _safe_int(value)  # "-" on some Arm hosts
+                info.sockets = sockets_reported or info.sockets
+            elif key == "Cluster(s)":
+                clusters = _safe_int(value)
+            elif key == "NUMA node(s)":
+                info.numa_nodes = _safe_int(value) or info.numa_nodes
 
-        info.physical_cores = cores_per_socket * info.sockets
+        units = sockets_reported or clusters or info.sockets
+        if not cores_per_socket:
+            raise ValueError("lscpu reported no per-socket/per-cluster core count")
+        info.physical_cores = cores_per_socket * units
         info.cores_per_numa_node = info.physical_cores // max(info.numa_nodes, 1)
         info.has_numa = info.numa_nodes > 1
 
@@ -255,7 +308,7 @@ def _detect_topology(info: PlatformInfo) -> None:
                 for line in f:
                     if "core id" in line:
                         cores.add(line.split(":")[1].strip())
-                info.physical_cores = len(cores) if cores else 1
+                info.physical_cores = len(cores) if cores else (os.cpu_count() or 1)
         except IOError:
             info.physical_cores = os.cpu_count() or 1
 
@@ -285,8 +338,7 @@ def _detect_cache(info: PlatformInfo) -> None:
             elif level == "2":
                 info.l2_per_core = size_bytes
             elif level == "3":
-                # L3 shared_cpu_map tells us scope
-                info.l3_total = size_bytes * info.sockets
+                info.l3_total = _count_cache_instances(index_dir.name) * size_bytes
         except (IOError, ValueError):
             continue
 
@@ -302,6 +354,25 @@ def _detect_cache(info: PlatformInfo) -> None:
 
     # Safe usable budget: 75% (accounts for OS/contention)
     info.l3_usable_per_node = int(info.l3_per_node * 0.75)
+
+
+def _count_cache_instances(
+    index_name: str, cpu_root: Path = Path("/sys/devices/system/cpu"),
+) -> int:
+    """Distinct instances of cache ``indexN`` across all CPUs.
+
+    L3 is not one-per-socket everywhere: an EPYC socket has one L3 per CCX
+    (8-16), so ``cpu0 size x sockets`` under-reported total L3 by that factor.
+    Each instance is identified by the CPU set sharing it.
+    """
+    seen = set()
+    for cpu_dir in cpu_root.glob("cpu[0-9]*"):
+        f = cpu_dir / "cache" / index_name / "shared_cpu_list"
+        try:
+            seen.add(f.read_text().strip())
+        except OSError:
+            continue
+    return max(len(seen), 1)
 
 
 def _detect_cache_from_lscpu(info: PlatformInfo) -> None:
@@ -364,15 +435,20 @@ def _detect_capabilities(info: PlatformInfo) -> None:
         with open("/proc/cpuinfo") as f:
             content = f.read()
 
-        flags_line = ""
+        flags: set = set()
         for line in content.splitlines():
-            if line.startswith("flags"):
-                flags_line = line
+            # x86: "flags : ..."; aarch64: "Features : ..."
+            key, _, value = line.partition(":")
+            if key.strip() in ("flags", "Features"):
+                flags = set(value.split())
                 break
 
-        info.has_amx = "amx_tile" in flags_line or "amx_bf16" in flags_line
-        info.has_avx512 = "avx512f" in flags_line
-        info.has_avx2 = "avx2" in flags_line
+        info.has_amx = bool({"amx_tile", "amx_bf16"} & flags)
+        info.has_avx512 = "avx512f" in flags
+        info.has_avx2 = "avx2" in flags
+        info.has_sve = "sve" in flags
+        info.has_sve2 = "sve2" in flags
+        info.has_sme = "sme" in flags
 
     except IOError:
         pass
@@ -423,10 +499,45 @@ _INTEL_CPUID_UARCH: Dict[tuple, str] = {
 }
 
 
-def _safe_int(value: str) -> int:
+# AMD server CPUID (family, model) -> microarchitecture. Only models seen on
+# real server silicon are listed; anything else falls through to the SKU
+# string and then to "EPYC (unknown gen)". Turin (26, 2) verified against an
+# EPYC 9755 host's lscpu (CPU family 26, Model 2).
+_AMD_CPUID_UARCH: Dict[tuple, str] = {
+    (0x19, 0x01): "Zen 3 (Milan)",
+    (0x19, 0x11): "Zen 4 (Genoa)",
+    (0x19, 0xA0): "Zen 4c (Bergamo/Siena)",
+    (0x1A, 0x02): "Zen 5 (Turin)",
+    (0x1A, 0x11): "Zen 5c (Turin dense)",
+}
+
+# Arm MIDR implementer codes and (implementer, part) -> core, from the Linux
+# kernel's arch/arm64/include/asm/cputype.h (ARM_CPU_PART_*, AMPERE_CPU_PART_*,
+# HISI_CPU_PART_*). Cores are named, not cloud products: the same core ships
+# in several products, and a product name cannot be read from the silicon.
+_ARM_IMPLEMENTERS: Dict[int, str] = {
+    0x41: "ARM",
+    0x48: "HiSilicon",
+    0x4E: "NVIDIA",
+    0xC0: "Ampere",
+}
+_ARM_PARTS: Dict[tuple, str] = {
+    (0x41, 0xD0C): "Neoverse N1",
+    (0x41, 0xD40): "Neoverse V1",
+    (0x41, 0xD49): "Neoverse N2",
+    (0x41, 0xD4F): "Neoverse V2",
+    (0x41, 0xD84): "Neoverse V3",
+    (0x41, 0xD8E): "Neoverse N3",
+    (0x48, 0xD01): "TaiShan v110",
+    (0xC0, 0xAC3): "AmpereOne",
+    (0xC0, 0xAC4): "AmpereOne AC04",
+}
+
+
+def _safe_int(value: str, base: int = 10) -> int:
     """Parse an integer from /proc/cpuinfo, returning 0 on garbage."""
     try:
-        return int(value)
+        return int(value, base)
     except ValueError:
         return 0
 
@@ -437,6 +548,8 @@ def _identify_microarch(
     *,
     family: int = 0,
     model: int = 0,
+    implementer: int = 0,
+    part: int = 0,
 ) -> tuple:
     """Identify CPU microarchitecture.
 
@@ -462,6 +575,15 @@ def _identify_microarch(
         uarch = _INTEL_CPUID_UARCH.get((family, model))
         if uarch:
             return uarch, "cpuid"
+    if vendor == "AuthenticAMD" and family:
+        uarch = _AMD_CPUID_UARCH.get((family, model))
+        if uarch:
+            return uarch, "cpuid"
+    if implementer:
+        core = _ARM_PARTS.get((implementer, part))
+        if core:
+            return core, "cpuid"
+        return "Arm (unknown core)", "none"
 
     if vendor == "GenuineIntel":
         intel_map = [
@@ -494,7 +616,11 @@ def _identify_microarch(
             ("7763", "Zen 3 (Milan)"),
             ("7713", "Zen 3 (Milan)"),
             ("7R13", "Zen 3 (Milan)"),
-            ("9B14", "Zen 5 (Turin)"),
+            # 9B14 is a Genoa (Zen 4) part, not Turin.
+            ("9B14", "Zen 4 (Genoa)"),
+            ("9R14", "Zen 4 (Genoa)"),
+            ("9755", "Zen 5 (Turin)"),
+            ("9965", "Zen 5c (Turin dense)"),
         ]
         for sku, uarch in amd_map:
             if sku.lower() in model_lower:
@@ -503,14 +629,12 @@ def _identify_microarch(
             return "EPYC (unknown gen)", "none"
         return "AMD (unknown)", "none"
 
-    elif "aarch64" in model_lower or "arm" in vendor.lower() or "neoverse" in model_lower:
-        if "v2" in model_lower:
-            return "Neoverse V2 (Grace)", "sku_string"
-        elif "v1" in model_lower:
-            return "Neoverse V1 (Graviton3)", "sku_string"
-        elif "n2" in model_lower:
-            return "Neoverse N2 (Graviton3E)", "sku_string"
-        return "ARM (unknown)", "none"
+    elif "neoverse" in model_lower:
+        # lscpu-style names ("Neoverse-V2") when MIDR was unavailable.
+        for core in ("V3", "V2", "V1", "N3", "N2", "N1"):
+            if f"neoverse-{core.lower()}" in model_lower or f"neoverse {core.lower()}" in model_lower:
+                return f"Neoverse {core}", "sku_string"
+        return "Arm (unknown core)", "none"
 
     return "unknown", "none"
 
@@ -649,9 +773,15 @@ def _estimate_bandwidth(info: PlatformInfo) -> Optional[float]:
 
     elif info.vendor == "AuthenticAMD":
         uarch = info.microarchitecture.lower()
+        if "siena" in uarch:
+            # CPUID cannot tell Bergamo (12ch) from Siena (6ch): no estimate.
+            return None
         if "zen 5" in uarch or "turin" in uarch:
-            return 461.0 * info.sockets  # 12ch × 4800MT/s × 8B
-        elif "zen 4" in uarch or "genoa" in uarch:
+            # 12ch × 6000MT/s × 8B. DDR5-6000 is Turin's rated speed (an
+            # EPYC 9755 host reported "Configured Memory Speed: 6000 MT/s");
+            # the previous DDR5-4800 figure was Genoa's.
+            return 576.0 * info.sockets
+        elif "zen 4" in uarch or "genoa" in uarch or "bergamo" in uarch:
             return 461.0 * info.sockets  # 12ch × 4800MT/s × 8B
         elif "zen 3" in uarch or "milan" in uarch:
             return 204.0 * info.sockets  # 8ch × 3200MT/s × 8B
@@ -661,4 +791,17 @@ def _estimate_bandwidth(info: PlatformInfo) -> Optional[float]:
     return None
 
 
-__all__ = ["PlatformInfo", "detect_platform"]
+def vendor_gate(vendor: str, *, platform_info: Optional[PlatformInfo] = None) -> Optional[str]:
+    """None when this host is ``vendor``'s silicon, else the reason it is not.
+
+    Vendor plugins call this before collecting: a vendor-specific probe on
+    another vendor's CPU must report itself unavailable, never emit numbers.
+    """
+    info = platform_info or detect_platform()
+    if info.vendor_family == vendor:
+        return None
+    return (f"{vendor}-only plugin; this host is {info.vendor_family} "
+            f"({info.vendor} {info.microarchitecture})")
+
+
+__all__ = ["PlatformInfo", "detect_platform", "vendor_gate"]

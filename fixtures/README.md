@@ -16,9 +16,15 @@ record your own fixture first (see below).
 2. **Replay** — run with `--replay` + `--tasks` to serve recorded responses
 
 The replay proxy canonicalizes prompts (strips timestamps, UUIDs, container
-hostnames) and matches by `(trial_key, turn_index)`. The same task produces
-the same agent behavior regardless of when or where it runs — isolating
-hardware measurement from LLM variance.
+hostnames) and matches by `(trial_key, turn_index)`. Matching is not enough
+for a valid replay, so each turn also records the observation the agent saw
+(command output), and replay checks that this host produced the same output
+before serving the next response. A diverged turn aborts the trial by
+default; the run is stored invalid. See
+[docs/benchmark/methodology.md](../docs/benchmark/methodology.md#replay-validity).
+
+The placeholder fixture below predates observation fingerprints; replay
+refuses such fixtures unless `--allow-unverified-fixture` is passed.
 
 ## Recording your own fixture
 
@@ -42,3 +48,7 @@ Each line is a JSON object with:
 - `turn` — turn index within the trial (0, 1, 2, ...)
 - `response` — the full OpenAI-compatible chat completion response
 - `latency_ms` — original response latency (for optional latency injection)
+- `observation` / `observation_sha` — canonical text (and its sha256) of what
+  the agent saw before this turn; checked on replay
+- `command_wait` — `fixed` | `completion` | `agent`; replay refuses a mismatch
+- `scripted_wait_s` — fixed sleeps the response asks for (Terminus-2 `duration`s)

@@ -9,7 +9,7 @@
 
 """OpenAI-compatible record/replay proxy for deterministic agentic benchmarks.
 
-This is the data-plane seam that isolates the Xeon silicon signal from LLM
+This is the data-plane seam that isolates the CPU's signal from LLM
 variance. An agent (Harbor/Terminus-2 in a container, or AgentSysPerf's own
 LiteLLM loop) is pointed at this proxy via ``OPENAI_API_BASE``. The proxy
 either forwards to a live upstream and captures the trajectory (record), or
@@ -26,6 +26,17 @@ Modes:
   replay   Serve responses from a fixture keyed by (trial_key, turn_index).
            Optional latency injection preserves wave-scheduling behaviour.
   record   Forward to upstream, capture the trajectory to a fixture file.
+
+Replay validity (the part keying alone cannot give):
+  Keying on (trial_key, turn) serves the recorded response for "turn N of this
+  task" whatever the agent actually saw. If a command failed, or had not
+  finished when the agent looked, the run has diverged from the recording and
+  every later response answers a terminal state that does not exist. Record
+  mode therefore stores a canonicalized fingerprint of each turn's observation
+  (the messages since the last assistant turn); replay compares every incoming
+  observation against it. --on-divergence abort (default) fails the trial with
+  a permanent 422; flag serves the turn but counts it. Per-trial results are at
+  GET /replay/stats, and a run with any divergence is stamped invalid.
 
 Trial identification (the determinism mechanism):
   trial_key  = sha256(first user message, canonicalized) truncated to 16 hex.
@@ -58,7 +69,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 import uvicorn
 
-from src.replay.fixture import FIXTURE_MISS_MARKER, FIXTURE_MISS_STATUS
+import difflib
+
+from src.replay.fixture import (
+    COMMAND_WAIT_MODES,
+    FIXTURE_MISS_MARKER,
+    FIXTURE_MISS_STATUS,
+    REPLAY_DIVERGENCE_MARKER,
+    REPLAY_DIVERGENCE_STATUS,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("src.replay.proxy")
@@ -73,6 +92,22 @@ _FIXTURE_PATH: Path | None = None
 _STRICT_MISS = True
 _INJECT_LATENCY = False
 _REPLAY_TRIAL = None  # If set, always serve from this trial key (flexible mode).
+_ON_DIVERGENCE = "abort"        # abort | flag
+_DIVERGENCE_THRESHOLD = 0.95    # difflib ratio below which an observation diverged
+_ALLOW_UNVERIFIED = False       # replay a fixture with no observation fingerprints
+_COMMAND_WAIT = "fixed"         # how the agent waits for commands (recorded/checked)
+# Per-trial replay validity: {trial_key: {...}} — see _note_check().
+_stats: dict = {}
+_stats_lock = threading.Lock()
+# Divergence verdicts already counted, keyed (trial_key, turn, observation sha).
+# A diverged turn is permanent, but clients retry it anyway (Terminus-2 retries
+# any exception 3x), so a repeat of the same request must re-raise without
+# being counted again.
+_diverged_seen: dict = {}
+# Longest observation compared character by character. Beyond it the compare
+# uses the head and the tail, where a command's outcome is printed. The hash
+# check still covers the whole observation.
+_MAX_COMPARE_CHARS = 16_000
 
 # In-memory fixture index: {trial_key: {turn_index: entry}}
 _fixture = defaultdict(dict)
@@ -107,6 +142,190 @@ def _canon(text: str) -> str:
     for pat, repl in _CANON_STRIPS:
         text = pat.sub(repl, text)
     return text
+
+
+# Observation canonicalization. Unlike _CANON_STRIPS (trial identity), the
+# terminal state is KEPT: it is the thing being compared. Only tokens that
+# legitimately differ between a correct run on host A and host B are masked:
+# per-trial identifiers and timing figures, which a faster CPU changes by
+# definition. Anything else that differs is a real divergence.
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+_OBS_STRIPS = [p for p in _CANON_STRIPS if p[1] != "[TERMINAL_STATE_STRIPPED]"] + [
+    # `time` output and elapsed-time figures: real 0m1.234s, 12.5s, 340ms, 1:02.33
+    (re.compile(r"\b\d+m\d+(?:\.\d+)?s\b"), "[DUR]"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s?(?:ms|us|µs|ns|s|sec|secs|seconds)\b"), "[DUR]"),
+    (re.compile(r"\b\d+:\d{2}(?::\d{2})?\.\d+\b"), "[DUR]"),
+    # Throughput figures (pip/curl/wget progress): 12.3 MB/s, 456kB/s, 1.2 it/s
+    (re.compile(r"\b\d+(?:\.\d+)?\s?[kKMG]?i?B/s\b|\b\d+(?:\.\d+)?\s?it/s\b"), "[RATE]"),
+    # Progress percentages and bars
+    (re.compile(r"\b\d{1,3}(?:\.\d+)?%"), "[PCT]"),
+    (re.compile(r"[━█▏▎▍▌▋▊▉#=\-]{6,}>?"), "[BAR]"),
+    # Wall-clock times of day and memory addresses
+    (re.compile(r"\b\d{2}:\d{2}:\d{2}\b"), "[TIME]"),
+    (re.compile(r"\b0x[0-9a-fA-F]{6,}\b"), "[ADDR]"),
+]
+
+
+def _content_text(content) -> str:
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return content or ""
+
+
+def _observation(messages: list) -> str:
+    """Canonical text of what the agent saw since its last assistant turn.
+
+    Turn 0 has no assistant message, so its observation is the initial prompt.
+    """
+    last = -1
+    for i, m in enumerate(messages):
+        if m.get("role") == "assistant":
+            last = i
+    parts = [_content_text(m.get("content")) for m in messages[last + 1:]
+             if m.get("role") != "assistant"]
+    text = _ANSI.sub("", "\n".join(parts))
+    for pat, repl in _OBS_STRIPS:
+        text = pat.sub(repl, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _scripted_wait_s(resp: dict) -> float:
+    """Sum of the fixed sleeps a Terminus-2 response asks for (0 if none).
+
+    Terminus-2 replies with JSON ``{"commands": [{"keystrokes", "duration"}]}``
+    and, in its stock form, sleeps each ``duration`` (capped at 60 s) instead
+    of waiting for the command. That time is idle on a fast host, so reports
+    must be able to separate it from work.
+    """
+    total = 0.0
+    for ch in resp.get("choices", []) or []:
+        content = _content_text((ch.get("message") or {}).get("content"))
+        start = content.find("{")
+        if start < 0:
+            continue
+        try:
+            obj = json.loads(content[start:content.rfind("}") + 1])
+        except ValueError:
+            continue
+        for cmd in obj.get("commands", []) if isinstance(obj, dict) else []:
+            try:
+                total += min(float(cmd.get("duration", 0) or 0), 60.0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+    return round(total, 3)
+
+
+def _trial_stats(trial_key: str) -> dict:
+    return _stats.setdefault(trial_key, {
+        "turns_checked": 0, "turns_unverified": 0, "diverged_turns": [],
+        "first_diverged_turn": None, "min_similarity": 1.0,
+        "scripted_wait_s": 0.0, "aborted": False,
+        "turns_served": 0, "misses": 0, "turns_flexible": 0,
+    })
+
+
+def _clip(text: str) -> str:
+    if len(text) <= _MAX_COMPARE_CHARS:
+        return text
+    half = _MAX_COMPARE_CHARS // 2
+    return text[:half] + "\n...\n" + text[-half:]
+
+
+def _similarity(recorded: str, seen: str) -> float:
+    """difflib ratio, with cheap upper bounds tried first (they never under-
+    estimate, so a bound below the threshold is already a divergence)."""
+    sm = difflib.SequenceMatcher(None, _clip(recorded), _clip(seen), autojunk=False)
+    for bound in (sm.real_quick_ratio, sm.quick_ratio):
+        r = bound()
+        if r < _DIVERGENCE_THRESHOLD:
+            return r
+    return sm.ratio()
+
+
+def _note_served(trial_key: str, entry: dict) -> None:
+    """Count a turn whose recorded response was actually returned."""
+    with _stats_lock:
+        st = _trial_stats(trial_key)
+        st["turns_served"] += 1
+        # In completion mode the agent waits for each command to finish, so the
+        # recorded durations are not idle sleeps and are not summed.
+        if _COMMAND_WAIT != "completion":
+            st["scripted_wait_s"] = round(
+                st["scripted_wait_s"] + float(entry.get("scripted_wait_s", 0.0)), 3)
+
+
+def _note_miss(trial_key: str) -> None:
+    with _stats_lock:
+        _trial_stats(trial_key)["misses"] += 1
+
+
+def _check_observation(trial_key: str, turn: int, entry: dict, messages: list):
+    """Compare this request's observation with the recorded one.
+
+    Returns ``(diverged, similarity, detail)``; updates per-trial stats.
+    """
+    recorded = entry.get("observation")
+    if recorded is None or "observation_sha" not in entry:
+        with _stats_lock:
+            _trial_stats(trial_key)["turns_unverified"] += 1
+        return False, None, "unverified (fixture entry has no observation)"
+    seen = _observation(messages)
+    seen_sha = _sha(seen)
+    with _stats_lock:
+        prior = _diverged_seen.get((trial_key, turn, seen_sha))
+    if prior is not None:
+        return prior  # retry of a request already counted as diverged
+    with _stats_lock:
+        _trial_stats(trial_key)["turns_checked"] += 1
+    if seen_sha == entry["observation_sha"]:
+        return False, 1.0, "identical"
+    ratio = _similarity(recorded, seen)
+    diverged = ratio < _DIVERGENCE_THRESHOLD
+    with _stats_lock:
+        st = _trial_stats(trial_key)
+        st["min_similarity"] = round(min(st["min_similarity"], ratio), 4)
+        if diverged:
+            st["diverged_turns"].append(turn)
+            if st["first_diverged_turn"] is None:
+                st["first_diverged_turn"] = turn
+    detail = (f"observation similarity {ratio:.3f} vs threshold "
+              f"{_DIVERGENCE_THRESHOLD:.3f}")
+    if diverged:
+        with _stats_lock:
+            _diverged_seen[(trial_key, turn, seen_sha)] = (diverged, ratio, detail)
+    return diverged, ratio, detail
+
+
+def replay_report() -> dict:
+    """Run-level replay validity summary (served at GET /replay/stats)."""
+    with _stats_lock:
+        trials = {k: dict(v, diverged_turns=list(v["diverged_turns"])) for k, v in _stats.items()}
+    diverged = sorted(k for k, v in trials.items() if v["diverged_turns"])
+    unverified = sorted(k for k, v in trials.items()
+                        if v["turns_unverified"] or v["turns_flexible"])
+    missed = sorted(k for k, v in trials.items() if v["misses"])
+    served = sum(v["turns_served"] for v in trials.values())
+    valid = _MODE != "replay" or (
+        served > 0 and not diverged and not unverified and not missed)
+    return {
+        "mode": _MODE,
+        "on_divergence": _ON_DIVERGENCE,
+        "threshold": _DIVERGENCE_THRESHOLD,
+        "command_wait": _COMMAND_WAIT,
+        "trials": trials,
+        "diverged_trials": diverged,
+        "unverified_trials": unverified,
+        "missed_trials": missed,
+        "turns_served": served,
+        "flexible_trial": _REPLAY_TRIAL,
+        "valid": valid,
+        "scripted_wait_s_total": round(sum(v["scripted_wait_s"] for v in trials.values()), 3),
+        "scripted_wait_counted": _COMMAND_WAIT != "completion",
+    }
 
 
 def _miss_detail(trial_key: str, turn: int, *, flexible: bool = False) -> str:
@@ -215,6 +434,23 @@ async def _handle_off(body: dict):
     return resp
 
 
+def _enforce_observation(trial_key: str, turn: int, entry: dict, messages: list) -> None:
+    """Apply the divergence policy; raise a permanent 422 under ``abort``."""
+    diverged, _ratio, detail = _check_observation(trial_key, turn, entry, messages)
+    if not diverged:
+        return
+    msg = (f"{REPLAY_DIVERGENCE_MARKER}: trial={trial_key} turn={turn} — {detail}. "
+           f"This host's command output differs from the recording (a command "
+           f"failed, or had not finished when the agent looked), so the recorded "
+           f"next response does not apply. This is permanent, not transient.")
+    if _ON_DIVERGENCE == "abort":
+        with _stats_lock:
+            _trial_stats(trial_key)["aborted"] = True
+        log.error(msg)
+        raise HTTPException(REPLAY_DIVERGENCE_STATUS, msg)
+    log.warning("FLAGGED " + msg)
+
+
 async def _handle_replay(body: dict):
     wants_stream = bool(body.get("stream", False))
     trial_key = _trial_key(body.get("messages", []))
@@ -226,10 +462,17 @@ async def _handle_replay(body: dict):
         if entry is None:
             detail = _miss_detail(_REPLAY_TRIAL, turn, flexible=True)
             log.error(detail)
+            _note_miss(_REPLAY_TRIAL)
             if _STRICT_MISS:
                 raise HTTPException(FIXTURE_MISS_STATUS, detail)
             resp = _empty_response()
         else:
+            # Flexible mode serves one trial's responses to a different prompt
+            # by design, so observations cannot match and are not checked. The
+            # turns are counted as unverified: the run is never reported valid.
+            with _stats_lock:
+                _trial_stats(_REPLAY_TRIAL)["turns_flexible"] += 1
+            _note_served(_REPLAY_TRIAL, entry)
             if _INJECT_LATENCY:
                 await asyncio.sleep(entry["latency_ms"] / 1000.0)
             resp = entry["response"]
@@ -239,10 +482,16 @@ async def _handle_replay(body: dict):
         if entry is None:
             detail = _miss_detail(trial_key, turn)
             log.error(detail)
+            _note_miss(trial_key)
             if _STRICT_MISS:
                 raise HTTPException(FIXTURE_MISS_STATUS, detail)
             resp = _empty_response()
         else:
+            # The compare is CPU-bound; keep it off the event loop so one long
+            # observation does not stall every other agent's request.
+            await asyncio.to_thread(
+                _enforce_observation, trial_key, turn, entry, body.get("messages", []))
+            _note_served(trial_key, entry)
             if _INJECT_LATENCY:
                 await asyncio.sleep(entry["latency_ms"] / 1000.0)
             resp = entry["response"]
@@ -288,10 +537,15 @@ async def _handle_record(body: dict, headers: dict):
 
     trial_key = _trial_key(body.get("messages", []))
     turn = _turn_index(body.get("messages", []))
+    observation = _observation(body.get("messages", []))
     entry = {
         "trial_key": trial_key, "turn": turn,
         "latency_ms": latency_ms, "wants_stream": wants_stream,
         "response": resp, "recorded_at": int(time.time()),
+        "observation": observation,
+        "observation_sha": _sha(observation),
+        "command_wait": _COMMAND_WAIT,
+        "scripted_wait_s": _scripted_wait_s(resp),
     }
     with _write_lock:
         _FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -336,16 +590,42 @@ async def chat_completions(req: Request):
 
 @app.get("/healthz")
 async def healthz():
+    rep = replay_report()
     return {
         "mode": _MODE,
         "fixture_trials": len(_fixture),
         "fixture_entries": sum(len(v) for v in _fixture.values()),
         "upstream": _UPSTREAM_URL if _MODE == "record" else None,
+        "replay_valid": rep["valid"],
+        "diverged_trials": len(rep["diverged_trials"]),
     }
+
+
+@app.get("/replay/stats")
+async def replay_stats():
+    return replay_report()
+
+
+def _replay_gate() -> str | None:
+    """Why the loaded fixture must not be replayed under current settings."""
+    entries = [e for turns in _fixture.values() for e in turns.values()]
+    legacy = sum(1 for e in entries if "observation_sha" not in e)
+    if legacy and not _ALLOW_UNVERIFIED:
+        return (f"{legacy}/{len(entries)} fixture entries carry no observation "
+                f"fingerprint, so this replay could not detect divergence. "
+                f"Re-record the fixture, or pass --allow-unverified-fixture "
+                f"(every trial is then reported unverified).")
+    modes = {e.get("command_wait") for e in entries if "command_wait" in e}
+    if modes and modes != {_COMMAND_WAIT}:
+        return (f"fixture was recorded with command_wait={sorted(modes)} but this "
+                f"replay runs with --command-wait {_COMMAND_WAIT}; the recorded "
+                f"trajectory does not apply.")
+    return None
 
 
 def main(argv: list[str] | None = None) -> None:
     global _MODE, _UPSTREAM_URL, _FIXTURE_PATH, _STRICT_MISS, _INJECT_LATENCY, _REPLAY_TRIAL
+    global _ON_DIVERGENCE, _DIVERGENCE_THRESHOLD, _ALLOW_UNVERIFIED, _COMMAND_WAIT
 
     p = argparse.ArgumentParser(description="AgentSysPerf record/replay proxy")
     p.add_argument("--mode", choices=["off", "replay", "record"], default="off")
@@ -363,6 +643,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--replay-trial", default=None,
                    help="Serve responses from this specific fixture trial key "
                         "(ignores prompt hash matching). Use for flexible replay.")
+    p.add_argument("--on-divergence", choices=["abort", "flag"], default="abort",
+                   help="Replay: what to do when this host's observation differs "
+                        "from the recorded one (default abort: fail the trial)")
+    p.add_argument("--divergence-threshold", type=float, default=0.95,
+                   help="Replay: canonical-observation similarity (0-1) below "
+                        "which a turn has diverged (identical hashes always pass)")
+    p.add_argument("--allow-unverified-fixture", action="store_true", default=False,
+                   help="Replay a fixture with no observation fingerprints "
+                        "(legacy); every trial is then reported unverified")
+    p.add_argument("--command-wait", choices=list(COMMAND_WAIT_MODES), default="fixed",
+                   help="How the agent waits for commands; recorded in the "
+                        "fixture and checked on replay")
     args = p.parse_args(argv)
     # Record mode appends every upstream response to the fixture file. Without
     # one the proxy would start, then fail every call it was asked to record.
@@ -375,9 +667,18 @@ def main(argv: list[str] | None = None) -> None:
     _STRICT_MISS = not args.no_strict
     _INJECT_LATENCY = args.inject_latency
     _REPLAY_TRIAL = args.replay_trial
+    _ON_DIVERGENCE = args.on_divergence
+    _DIVERGENCE_THRESHOLD = args.divergence_threshold
+    _ALLOW_UNVERIFIED = args.allow_unverified_fixture
+    _COMMAND_WAIT = args.command_wait
 
     if _MODE in ("replay", "record") and _FIXTURE_PATH:
         _load_fixture(_FIXTURE_PATH)
+
+    if _MODE == "replay":
+        problem = _replay_gate()
+        if problem:
+            p.error(problem)
 
     if _REPLAY_TRIAL:
         if _REPLAY_TRIAL in _fixture:

@@ -215,8 +215,9 @@ def test_oracle_exit_127_is_unscored_not_failed(tmp_path):
         "a missing test script must short-circuit before reading rewards"
 
 
-def test_unscored_oracle_falls_back_to_agent_verdict(tmp_path):
-    """The end-to-end consequence: a passing agent survives a broken oracle."""
+def test_unscored_oracle_does_not_pass_on_the_agents_word(tmp_path):
+    """A broken oracle leaves the task unscored; the agent's claim is kept
+    for inspection but never counted as a pass."""
     adapter = TerminalBenchAdapter()
     task = _harbor_task(tmp_path)
     unscored = adapter._run_oracle(task, _FakeEnv(127))
@@ -227,9 +228,11 @@ def test_unscored_oracle_falls_back_to_agent_verdict(tmp_path):
         measured_s=1.0,
         oracle_passed=unscored,
     )
-    assert result.passed is True
-    assert result.reward == 1.0
+    assert result.passed is False
+    assert result.reward == 0.0
     assert result.extra["oracle_run"] is False, "must be visible as unscored"
+    assert result.extra["scored"] is False
+    assert result.extra["agent_self_reported_passed"] is True
 
 
 def test_failed_oracle_still_overrides_an_optimistic_agent(tmp_path):

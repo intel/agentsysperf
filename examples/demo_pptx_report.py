@@ -32,7 +32,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.reporting import XeonPowerPointGenerator
+from agentsysperf_intel.reporting import XeonPowerPointGenerator  # pip install -e plugins/intel
 from src.storage import SQLiteResultStore
 import tempfile
 

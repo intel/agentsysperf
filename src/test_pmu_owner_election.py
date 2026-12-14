@@ -28,7 +28,6 @@ from __future__ import annotations
 import pytest
 
 from src.measurements.l3_perf import L3PerfMeasurement
-from src.measurements.perfspect import PerfSpectMeasurement
 from src.run_driver import _measurement_skip_reason
 from src.runner import PMU_OWNER_ENV, RunContext
 
@@ -66,8 +65,6 @@ def _start(tmp_path, *probes):
 
 def test_real_probes_declare_pmu_exclusive():
     assert L3PerfMeasurement.pmu_exclusive is True
-    assert PerfSpectMeasurement.pmu_exclusive is True
-    assert PerfSpectMeasurement.name == "perfspect"
 
 
 def test_l3_perf_owns_the_pmu_by_default(tmp_path):

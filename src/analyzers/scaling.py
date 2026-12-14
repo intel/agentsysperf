@@ -33,7 +33,7 @@ points). :meth:`analyze` is implemented for Protocol conformance / discovery and
 returns nothing on ordinary per-run records. Precedent: ``PhaseProfiler`` is a
 registered analyzer that emits one aggregate verdict rather than per-span ones.
 
-Thresholds below are EMR-calibration ESTIMATES, not validated constants — they
+Thresholds below are ESTIMATES calibrated on one reference CPU, not validated constants — they
 are starting points to be tuned against real sweeps (flagged in
 ``recommendations`` and in the verdict confidence).
 """
@@ -47,7 +47,7 @@ from src.protocols import AnalysisContext, AnalysisResult, MeasurementRecord
 
 logger = logging.getLogger(__name__)
 
-# ── Bottleneck classification thresholds (EMR estimates — calibrate) ──
+# ── Bottleneck classification thresholds (estimates calibrated on a reference CPU — calibrate on yours) ──
 RUNQUEUE_OVERSUB_RATIO = 1.5     # runqueue_max > ratio × logical_cpus → scheduler-bound
 CPU_SATURATION_PEAK = 95.0       # cpu_peak >= this (%) → CPU pegged
 CPU_SATURATION_AVG = 80.0        # cpu_avg >= this (%) → sustained, not bursty
@@ -161,7 +161,7 @@ _BOTTLENECK_RECS = {
     "cpu_bound": [
         "CPU pegged at the knee (peak ~100%, high sustained avg) — genuinely core-bound.",
         "Higher core count or frequency will raise the saturation ceiling.",
-        "This is the SKU-scaling story: more Xeon cores buy more agents.",
+        "Throughput here scales with cores: a higher core-count SKU should buy more concurrent agents.",
     ],
     "memory_bound": [
         "Available memory bottoms out near the knee — memory capacity is the limit.",
@@ -294,7 +294,7 @@ class ScalingAnalyzer:
             )
 
         recs.append(
-            "NOTE: bottleneck thresholds are EMR estimates — calibrate against "
+            "NOTE: bottleneck thresholds are estimates calibrated on a reference CPU — calibrate against "
             "validated sweeps before publishing."
         )
 

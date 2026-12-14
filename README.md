@@ -7,17 +7,18 @@ A pluggable benchmark suite for end-to-end agentic AI stacks. Stack-level, not s
 Active runtime + working harness. Three parts, all live on `main`:
 
 - **Runtime** (top-level `src/` Python package) — Protocols, plugin discovery, CLI, reference plugin implementations, analyzers, trace/StepTrace, storage, exporters, and Streamlit dashboards.
-- **Harness** (`harness/`) — synthetic CPU workloads, perf-stat sampling with cgroup attach, NUMA / hugepages / isolcpus profile applier, replay proxy, and 18+ directories of measured baseline data on Xeon 6787P (Granite Rapids). Runs unchanged.
+- **Harness** (`harness/`) — synthetic CPU workloads, perf-stat sampling with cgroup attach, NUMA / hugepages / isolcpus profile applier, replay proxy, and 18+ directories of measured baseline data from the x86_64 reference host. Runs unchanged.
 - **Methodology** (`docs/methodology/DESIGN.md`) — the 16-section design rationale, plus the integrity principles every plugin honors (stated under Methodology references below).
 
 8 Protocols govern plugins: BenchmarkAdapter, AgentInvoker, Measurement, OptimizationProfilePlugin, HardwareTelemetryPlugin, Analyzer, ResultStore, ReportGenerator. What's wired today:
 
 - **6 BenchmarkAdapters** — synthetic_cpu (9 workloads), terminal_bench (Harbor/Terminus-2), openclaw, swe_bench, tau_bench, vllm_inference.
-- **4 Measurements** — l1_subspan (per-span psutil), l1_system (node-level CPU/runqueue/ctx-switch/mem from /proc), l3_perf (perf-stat, target = system / self / pid:N / cgroup:PATH), perfspect (TMA, Intel). Deeper Intel TMA/EDP telemetry (EMON) is available on Intel hosts through a separate plugin and is not part of the vendor-neutral core.
+- **3 Measurements** — l1_subspan (per-span psutil), l1_system (node-level CPU/runqueue/ctx-switch/mem from /proc), l3_perf (perf-stat, target = system / self / pid:N / cgroup:PATH). Vendor-specific telemetry is in the vendor plugins: Intel PerfSpect TMA (`perfspect`) in `plugins/intel`; EMON in the separate `agentsysperf-emon` plugin.
 - **7 Analyzers** — cpu_bound, cache, memory_leak, memory_bandwidth, breakdown, phase_profiler, scaling (concurrency knee + bottleneck).
-- **6 OptimizationProfilePlugins** — base + 5 Xeon variants; declarative specs only today, `agentsysperf run` does not yet apply or engagement-verify a profile (see the status note under Examples). **1 HardwareTelemetryPlugin** — perf_stat (generic events; vendor-aware telemetry is a future plugin).
-- **Storage + reporting** — a single canonical SQLite result store at `$AGENTSYSPERF_HOME/results.db` (default `~/.agentsysperf`; runs / task_results / measurements / spans / analyzer_verdicts / sweeps / benchmarks / artifacts), schema-versioned with auto-migrations; PowerPoint **and** Markdown report generators, Prometheus/Grafana exporters, Langfuse step-trace export, and an optional DuckDB analytics accelerator + Parquet export.
-- **CLI** — `agentsysperf run` (benchmarks, with record/replay LLM caching), `run-streams` (task-sized Terminal-Bench streams), `report` (md/pptx), `db ls|show|rm`, `analyze`, `analytics`, `export`, plus per-group `list` drill-downs.
+- **2 OptimizationProfilePlugins** — the vendor-neutral `base` / `tuned_host` pair; the 5 AMX/oneDNN/OpenVINO arms are in `plugins/intel`. `agentsysperf run --profile NAME` checks the profile's ISA and host-state preconditions before the run, verifies its engagement counters during it, and aborts or stamps the run invalid when either cannot be verified; a run without `--profile` is recorded as `uncontrolled` with its host tuning snapshot. **1 HardwareTelemetryPlugin** — perf_stat (generic events; vendor-aware telemetry is a future plugin).
+- **Storage + reporting** — a single canonical SQLite result store at `$AGENTSYSPERF_HOME/results.db` (default `~/.agentsysperf`; runs / task_results / measurements / spans / analyzer_verdicts / sweeps / benchmarks / artifacts), schema-versioned with auto-migrations; a Markdown report generator (the Intel-branded PowerPoint deck is in `plugins/intel`), Prometheus/Grafana exporters, Langfuse step-trace export, and an optional DuckDB analytics accelerator + Parquet export.
+- **CLI** — `agentsysperf run` (benchmarks, with record/replay LLM caching), `run-streams` (task-sized Terminal-Bench streams), `report` (md; pptx and other formats from report-generator plugins), `db ls|show|rm`, `analyze`, `analytics`, `export`, plus per-group `list` drill-downs.
+- **Vendor plugins** (`plugins/`) — `agentsysperf-intel` (PerfSpect TMA, AMX profiles, `xeon_pptx` deck), `agentsysperf-amd` and `agentsysperf-arm` (scaffolds with the vendor gate; no components registered until validated on that silicon). Each installs with `pip install -e plugins/<vendor>` and registers through the same entry points as the core. See [Vendor plugins](#vendor-plugins).
 - **Dashboards** — `demo_app.py` (benchmark pages incl. Concurrency Sweep + Density Study) and `live_dashboard.py` (runs real workloads). Both read the canonical store via a shared data-access layer, with a verbatim fallback to legacy JSON during the transition.
 
 ## Repository Structure
@@ -32,7 +33,7 @@ src/                  Python runtime package
   home.py                   $AGENTSYSPERF_HOME resolution (canonical store + artifacts)
   benchmarks/               6 adapters (synthetic_cpu, terminal_bench, openclaw,
                             swe_bench, tau_bench, vllm_inference)
-  measurements/             l1_subspan, l1_system, l3_perf, perfspect
+  measurements/             l1_subspan, l1_system, l3_perf
   analyzers/                cpu_bound, cache, memory_leak, memory_bandwidth,
                             breakdown, phase_profiler, scaling
   optimization_profiles/    6 reference profiles + shared scaffolding
@@ -44,7 +45,9 @@ src/                  Python runtime package
   trace/                    StepTrace schema + Langfuse export
   exporters/                Prometheus / Grafana
   dashboard/                Plotly figure builders for the Streamlit views
-  reporting/                PowerPoint report generator
+  reporting/                Markdown report generator
+plugins/intel/               agentsysperf-intel: perfspect, AMX/Xeon profiles, xeon_pptx
+plugins/amd/, plugins/arm/   agentsysperf-amd / -arm: vendor-gated scaffolds
 demo_app.py, live_dashboard.py   Streamlit dashboards (ports 7860 / 7861)
 docs/methodology/           DESIGN.md, hw_metrics_catalog.md, example_output.md
 docs/contracts/             Original 12-ABC reference, 11 routing strategies,
@@ -52,7 +55,7 @@ docs/contracts/             Original 12-ABC reference, 11 routing strategies,
 examples/                   End-to-end driver scripts
 experiments/scaling/        Density-contention experiment (synthetic workers)
 harness/                    Working benchmark harness; results/ holds
-                            measured baseline data on Xeon 6787P
+                            measured baseline data (reference host)
 fixtures/                      Replay fixture format placeholder; record your own (fixtures/README.md)
 docs/benchmark/                Replay methodology documentation
 ```
@@ -67,15 +70,21 @@ docs/benchmark/                Replay methodology documentation
   mentions Python. `pyproject.toml` allows `>=3.12,<3.15`; 3.12 and 3.13 are
   the versions this suite is tested on. Stock Ubuntu 22.04 gives you 3.10, so
   install 3.12 explicitly (`apt install python3.12-venv`).
-- **Linux on x86_64.** The portable measurements (`l1_subspan`, `l1_system`)
+- **Linux; end-to-end agentic runs validated on x86_64 only.** Platform
+  detection identifies Intel and AMD by CPUID and Arm by MIDR (implementer/part)
+  and the portable layers below are architecture-neutral, so they run on
+  aarch64 too. The shipped Terminal-Bench task images and the default vLLM CPU
+  image are x86_64, so an Arm host needs arm64 images (SWE-bench: built locally
+  with its harness) and is not yet validated end to end. Top-down/TMA
+  (`perfspect`) and EMON are Intel-only.
+- **Measurement layers.** The portable measurements (`l1_subspan`, `l1_system`)
   read `/proc` and need no privileges; `l3_perf` shells out to Linux `perf` and
-  needs `kernel.perf_event_paranoid <= 1`; platform detection uses `lscpu`. The
-  `perfspect` measurement additionally requires Intel tools (PerfSpect) and is
-  opt-in — a run without it still completes, with fewer measurement layers.
-  `l3_perf` and `perfspect` program the same hardware counters, so a run keeps
-  one of them: `l3_perf` by default, `perfspect` with
-  `AGENTSYSPERF_PMU_OWNER=perfspect`.
-  Deeper Intel EMON/EDP telemetry is a separate plugin, not core.
+  needs `kernel.perf_event_paranoid <= 1`; platform detection uses `lscpu`. On
+  Intel hosts, `pip install -e plugins/intel` adds the `perfspect` (TMA)
+  measurement, which also needs Intel PerfSpect; `l3_perf` and `perfspect`
+  program the same hardware counters, so a run keeps one of them: `l3_perf` by
+  default, `perfspect` with `AGENTSYSPERF_PMU_OWNER=perfspect`. Deeper Intel
+  EMON/EDP telemetry is the separate `agentsysperf-emon` plugin.
 
 ```bash
 python3.12 -m venv .venv
@@ -115,18 +124,18 @@ agentsysperf run -b terminal-bench --num-tasks 2 --model gpt-4o-mini
 
 agentsysperf db ls                      # runs in the store, newest first
 agentsysperf db show <run_id>           # metadata + tasks + measurement layers
-agentsysperf report <run_id> --format md   # or --format pptx
+agentsysperf report <run_id> --format md   # --format pptx needs plugins/intel
 agentsysperf db rm <run_id>             # delete a run (cascades its data)
 ```
 
 **Every run reports its own coverage.** Which measurements produced data and
 which analyzers spoke depends on the host — `l3_perf` needs `perf` access,
-`perfspect` needs Intel tools — so a run states what it got and why it
+the Intel plugin's `perfspect` needs Intel tools — so a run states what it got and why it
 missed the rest rather than leaving a partial run looking complete:
 
 ```
 Run synthetic_cpu_1785382672: 3/3 passed, 7 records.
-measurements 2/4 active (l3_perf: no records for any span; perfspect: no records for any span)
+measurements 2/3 active (l3_perf: no records for any span)
 analyzers 3/7 emitted (cache: needs layer(s) l3; cpu_bound: needs layer(s) l3; ...)
 ```
 
@@ -144,6 +153,17 @@ agentsysperf run -b terminal-bench --tasks task-a,task-b --replay /tmp/tb2.jsonl
 
 Note: `--replay` requires `--tasks` (explicit task names that match what was recorded).
 Use `-n` only with `--record` for first-time recording from the dataset.
+
+**Replay is checked, not trusted.** Every recorded turn stores a canonical
+fingerprint of the command output the agent saw; on replay each turn's output
+is compared against it (timing figures and per-trial IDs are masked, everything
+else must match). A failed or unfinished command diverges, and the task is
+aborted (`--on-divergence abort`, the default) or the run is stored as invalid
+(`flag`). Fixtures recorded before fingerprints existed are refused unless
+`--allow-unverified-fixture`. For Harbor/Terminus-2 sweeps, use
+`--command-wait completion` so each command is waited on until it finishes
+instead of for the recorded fixed duration. See
+[docs/benchmark/methodology.md](docs/benchmark/methodology.md).
 
 ### Quickstart: Populate all demo app tabs (offline, no API key)
 
@@ -224,9 +244,15 @@ python examples/run_synthetic_with_l3.py --duration 2
 python examples/run_profile_verify.py
 ```
 
-**Status — optimization profiles are not yet wired into runs.** `agentsysperf run` has no `--profile` flag: it never calls `apply()` or `verify_engaged()`, and the `optimization_profile` field on a stored run is always empty. What ships today is the six declarative profile specs plus the engagement-verify machinery, exercised only by `examples/run_profile_verify.py`. Measuring one workload under `base` vs `amx_*` and attributing the delta — the reason profiles exist — is future work.
+**Base vs peak control.** `agentsysperf run --profile NAME` is the only way a run gets an `optimization_profile` label, and it is earned, not declared:
 
-Running that example today, all 5 Xeon profiles fail engagement-verify with explicit "counter not advertised" failures. That is honest reporting rather than a bug, but the gap is a *naming* one as much as a hardware one: profiles declare derived metric names (`amx_active_cycle_ratio`, `hugepage_fault_ratio`) which are matched literally against a plugin's `available_events`, and 4 of the 6 declared counters are not PMU quantities at all — they come from `/proc/vmstat`, QAT sysfs, and oneDNN/OpenVINO instrumentation. Shipping vendor PMU telemetry (`intel_pcm`) is therefore necessary but not sufficient. See `docs/measurement_layers.md` and the naming contract on `HardwareTelemetryPlugin` in `src/protocols.py`.
+1. *Before any task*: the profile's ISA prerequisite (`apply()`), its declared host settings (`host_state`, read-only from procfs/sysfs: governor, THP, NUMA balancing, hugepage reservations, boost, SMT) and the availability of every engagement counter in some installed telemetry plugin are checked. Any failure aborts with the fix command — nothing is changed on the host for you.
+2. *During the run*: engagement counters are sampled while the first task runs; a profile that does not engage stamps the run `status=invalid` (exit code 2).
+3. *Without `--profile`*: the run is stored as `tuning_control.mode=uncontrolled` together with the host-state snapshot, so it can never be mistaken for a controlled base or peak run.
+
+`base` (stock, platform-default ISA) and `tuned_host` (governor=performance, THP=always, numa_balancing=0) are the vendor-neutral base/peak pair and run on Intel, AMD and Arm alike. The AMX profiles are Intel reference arms shipped in `plugins/intel`.
+
+With `plugins/intel` installed, running `examples/run_profile_verify.py` today, all 5 Intel profiles fail engagement-verify with explicit "counter not advertised" failures. That is honest reporting rather than a bug, but the gap is a *naming* one as much as a hardware one: profiles declare derived metric names (`amx_active_cycle_ratio`, `hugepage_fault_ratio`) which are matched literally against a plugin's `available_events`, and 4 of the 6 declared counters are not PMU quantities at all — they come from `/proc/vmstat`, QAT sysfs, and oneDNN/OpenVINO instrumentation. Shipping vendor PMU telemetry (`intel_pcm`) is therefore necessary but not sufficient. See `docs/measurement_layers.md` and the naming contract on `HardwareTelemetryPlugin` in `src/protocols.py`.
 
 ## Plugins and discovery
 
@@ -249,6 +275,31 @@ Seven entry-point groups are defined:
 
 `agentsysperf list` enumerates whatever pip-installed plugins advertise themselves on those groups. A plugin that errors on import is logged and skipped, not raised — a third-party plugin breaking does not break the CLI.
 
+`agentsysperf run -b NAME` resolves `NAME` through `agentsysperf.benchmarks`, so a pip-installed adapter runs through the same loop, store, measurements, analyzers and coverage line as the built-ins — no fork needed. Constructor arguments come from repeated `-A KEY=VALUE` (values parsed as JSON); an adapter that never calls a model declares `uses_llm = False`. Unlike `list`, `run` does not swallow a broken plugin's import error: you asked for that benchmark, so you get the traceback. `--tasks` names must all resolve or the run refuses to start.
+
+## Vendor plugins
+
+Everything that depends on one vendor's silicon or tooling lives outside the
+core, in `plugins/<vendor>`, as a normal pip package that registers through
+the core's entry-point groups:
+
+```bash
+pip install -e plugins/intel    # Intel hosts
+pip install -e plugins/amd      # AMD hosts (scaffold)
+pip install -e plugins/arm      # Arm hosts (scaffold)
+```
+
+| Plugin | Registers | Notes |
+|---|---|---|
+| `agentsysperf-intel` | `perfspect` (measurement); `amx_only`, `amx_onednn`, `amx_numa_hugepages`, `full_xeon`, `openvino_xeon` (profiles); `xeon_pptx` (report) | Same names the core registered before the move, so `--profile amx_only`, `report --format pptx` and `AGENTSYSPERF_PMU_OWNER=perfspect` work unchanged once installed. |
+| `agentsysperf-amd` | nothing yet | Vendor gate only. Candidates (uProf top-down, PQoS, AMD-specific profiles) are listed in its README and are added only once validated on AMD hardware. |
+| `agentsysperf-arm` | nothing yet | Vendor gate only. Candidates (`topdown-tool`, SPE, MPAM, SVE/SME profiles) likewise. |
+
+Every vendor component gates on `src.platform.vendor_gate("<vendor>")`, so on
+another vendor's CPU it reports itself unavailable instead of producing
+numbers. Plugin tests live in `plugins/*/tests`; the core's `pytest` collects
+them and they skip when their plugin is not installed.
+
 ## Methodology references
 
 - `docs/methodology/DESIGN.md` — full design document, 16 sections
@@ -266,13 +317,17 @@ suite prints, so they are stated here rather than left to a design appendix:
   if the value cannot be measured on this host, it is reported as unknown, not
   estimated into a plausible-looking number.
 - **Verify, don't trust.** Requesting a configuration is not evidence it took
-  effect, so the `OptimizationProfilePlugin` contract requires reading the applied
-  state back (`verify_engaged()`) — a profile that cannot prove it engaged does not
-  get credit for the run. (The runner does not call this yet; see the status note
-  under Examples.)
+  effect, so `agentsysperf run --profile` reads the host state and the
+  engagement counters back — a profile that cannot prove it engaged does not
+  get credit for the run. The same rule applies to replay: a replayed turn is
+  only valid if this host produced the command output that was recorded.
 - **Abort, don't degrade.** When a measurement cannot be taken, the run fails
   loudly instead of silently producing a partial result that looks complete. A
-  quiet fallback is worse than an error, because it ships as data.
+  quiet fallback is worse than an error, because it ships as data. Concretely:
+  a task with no sandbox is refused rather than run on the host (opt-in:
+  `AGENTSYSPERF_ALLOW_HOST_EXEC=1`); a missing agent, harness or dataset raises
+  rather than substituting sample tasks; and a task whose oracle/harness did not
+  produce a verdict is **unscored**, never passed on the agent's word.
 - **No fabricated PMU codes.** If a hardware counter is not documented for the
   SKU under test, the suite does not advertise it. A plausible-looking event
   encoding guessed from a sibling microarchitecture reads as a real number and is
@@ -380,6 +435,14 @@ tool commands into pipeline phases:
 - **Act**: `sed`, `patch`, `python`, `pip` etc. (code modification)
 - **Commit**: `git diff`, `COMPLETE_TASK`, patch submission (verification)
 
+A task **passes only when the SWE-bench harness resolves it**: the submitted
+patch is applied in the instance's evaluation image and FAIL_TO_PASS /
+PASS_TO_PASS are run (`pip install swebench`). Without the harness, or if it
+fails, the task is unscored, not passed. A missing mini-swe-agent or dataset
+raises; the built-in sample instances need `-A use_sample_instances=true` and
+are never scored. Run it like any other adapter:
+`agentsysperf run -b swe_bench -A subset=verified -A split=test -n 5`.
+
 Results are persisted to the unified store and visible in the demo dashboard
 under SWE-Bench → Agent Performance. The end-to-end EMON-instrumented driver for
 this experiment ships with the separate Intel-only agentsysperf-emon plugin.
@@ -395,6 +458,11 @@ structure:
 - **Reason**: agent LLM inference calls (`agent_response`)
 - **Act**: tool execution via `Environment.get_response`
 - **Commit**: evaluation calls (`nl_assertion`, `review`)
+
+A task passes only when tau2's own reward is 1.0 on every trial (read from
+tau2's simulation results); a clean exit with reward 0 fails, and unreadable
+results are unscored. A missing tau2 raises instead of falling back.
+`agentsysperf run -b tau_bench -A domain=retail -n 5`.
 
 The adapter monkey-patches tau2 internals to capture per-call latencies,
 token counts, inference time, tool arguments, and response previews —

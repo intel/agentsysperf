@@ -21,7 +21,7 @@ external developers extend AgentSysPerf:
   L5 (PCM / RAPL / eBPF), VTune are plugins that follow the same lifecycle.
   Each measurement is one folder under ``src.measurements.<name>``.
 - :class:`OptimizationProfilePlugin` — owns one named optimization profile
-  (``base``, ``amx_only``, ``full_xeon``, ``openvino_xeon``, ...). Applies
+  (core: ``base``, ``tuned_host``; vendor plugins add e.g. ``amx_only``). Applies
   the profile to a SUT, then **verifies engagement** — no claim is trusted
   by config alone; every claim is gated on counter activity.
 - :class:`HardwareTelemetryPlugin` — counter source (perf, PCM, RAPL,
@@ -425,11 +425,12 @@ class OptimizationProfilePlugin(Protocol):
       optimizations show ~zero activity. "Built with AMX" is not
       evidence AMX ran.
 
-    The reference implementations (``base``, ``amx_only``, ``amx_onednn``,
-    ``amx_numa_hugepages``, ``full_xeon``, ``openvino_xeon``) live in
-    ``docs/contracts/optimization_profiles.py`` as a methodology
-    reference; runtime ports get registered via the
-    ``agentsysperf.optimization_profiles`` entry point.
+    Runtime profiles register via the ``agentsysperf.optimization_profiles``
+    entry point: the vendor-neutral ``base`` and ``tuned_host`` in the core,
+    vendor-specific arms in the vendor plugins (``plugins/intel`` ships
+    ``amx_only``, ``amx_onednn``, ``amx_numa_hugepages``, ``full_xeon``,
+    ``openvino_xeon``). ``docs/contracts/optimization_profiles.py`` is the
+    original methodology reference.
 
     Required class attributes:
 
@@ -530,7 +531,7 @@ class HardwareTelemetryPlugin(Protocol):
     ``accel_queue_depth_qat`` from QAT sysfs, and
     ``onednn_kernel_dispatch_ratio`` from library-level instrumentation. A
     vendor PMU plugin (``intel_pcm``) is necessary but not sufficient to make
-    the shipped Xeon profiles verifiable; see ``docs/measurement_layers.md``.
+    vendor-plugin profiles verifiable; see ``docs/measurement_layers.md``.
     """
 
     name: str
@@ -663,7 +664,7 @@ class ResultStore(Protocol):
         ...
 
     def store_measurements(self, *, run_id: str, records: Sequence[MeasurementRecord]) -> None:
-        """Persist measurement records (L1/L3/L5/perfspect) for a run."""
+        """Persist measurement records (any layer, core or plugin) for a run."""
         ...
 
     def store_analysis_results(self, *, run_id: str, results: Sequence[AnalysisResult]) -> None:

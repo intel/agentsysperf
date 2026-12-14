@@ -19,7 +19,9 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from src.reporting.xeon_pptx import XeonPowerPointGenerator
+pytest.importorskip("agentsysperf_intel")
+
+from agentsysperf_intel.reporting.xeon_pptx import XeonPowerPointGenerator
 
 
 class MockResultStore:
@@ -150,7 +152,7 @@ def test_categorize_recommendation():
     assert generator._categorize_recommendation("Enable hugepages to reduce TLB misses") == "System Configuration"
     assert generator._categorize_recommendation("Optimize for memory bandwidth") == "Memory Optimization"
     assert generator._categorize_recommendation("Large L3 cache will help") == "Cache Optimization"
-    assert generator._categorize_recommendation("Higher core count SKU recommended") == "Xeon SKU Selection"
+    assert generator._categorize_recommendation("Higher core count SKU recommended") == "CPU SKU Selection"
     assert generator._categorize_recommendation("Consider async execution") == "Execution Efficiency"
     assert generator._categorize_recommendation("Profile with VTune") == "General Optimization"
 

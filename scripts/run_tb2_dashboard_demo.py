@@ -33,6 +33,7 @@ from src.benchmarks.terminal_bench import TerminalBenchAdapter
 from src.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
 from src.protocols import discover_measurements, discover_analyzers
 from src.runner import RunContext, track_span
+from src.platform.detect import detect_platform
 from src.storage.sqlite_store import SQLiteResultStore
 
 # 5 representative tasks across CPU profiles; includes a RAG task (mteb-retrieve).
@@ -87,7 +88,7 @@ def main() -> int:
     store = SQLiteResultStore(output_dir=OUTPUT_DIR)
     store.store_run_metadata(run_id=RUN_ID, metadata={
         "start_time": int(time.time()),
-        "hardware_sku": "Intel Xeon Platinum 8592+",
+        "hardware_sku": detect_platform().model_name,
         "model": MODEL,
     })
     print(f"   measurements={list(measurements)}  analyzers={list(analyzers)}\n")

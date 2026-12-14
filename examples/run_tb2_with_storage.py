@@ -10,7 +10,7 @@
 """Run TB2 workload benchmark with result storage and reporting.
 
 Executes 15 curated TB2 tasks (light/medium/heavy), stores results in SQLite,
-and generates PowerPoint report highlighting Xeon EMR performance.
+and generates PowerPoint report summarizing CPU performance.
 
 Usage:
     export OPENAI_API_KEY=sk-...

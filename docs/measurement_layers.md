@@ -210,12 +210,12 @@ L3PerfMeasurement(events=["cycles", "L1-dcache-loads", "L1-dcache-load-misses"],
 - oneDNN kernel dispatch ratio (vendor-specific)
 - NUMA remote access ratio (cross-socket memory accesses)
 
-**Status:** **BLOCKED on Intel PMU event codes for Xeon Platinum 8592+ (Emerald Rapids, model 207)**
+**Status:** **BLOCKED on vendor PMU event codes for the reference CPU**
 
 **Blocker details:**
 - PCM binary built at `~/Projects/pcm/build/bin/pcm` (works for uncore)
 - Core-level vendor events (AMX_OPS_RETIRED, TMUL, oneDNN markers) need raw perf codes (cpu/event=0xXX,umask=0xYY/)
-- Generic `perf list` doesn't expose vendor events for EMR
+- Generic `perf list` doesn't expose vendor events for that CPU
 - Need vendor-provided PMU documentation or VTune SDK integration
 
 **Partial workarounds available:**
@@ -543,7 +543,7 @@ cache_results = list(cache_analyzer.analyze(records))
 - HTTPXTelemetry reference implementation
 - Terminal-Bench integration
 
-**Phase 3 (Week 5-9, ⭐ CRITICAL PATH):** Recommender Protocol + Xeon SKU database
+**Phase 3 (Week 5-9, ⭐ CRITICAL PATH):** Recommender Protocol + CPU SKU database
 - Map analysis insights → SKU recommendations
 
 **Phase 5 (Week 10-15, ⭐ CRITICAL PATH):** Real benchmark adapters

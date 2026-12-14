@@ -24,7 +24,7 @@ Entity types covered:
   6. InferenceBackendPlugin — vLLM / TGI / Triton / Ollama
   7. ToolsRagPlugin         — Qdrant / Weaviate / external APIs
   8. MemoryStorePlugin      — Redis / in-memory / SQLite
-  9. OptimizationProfilePlugin — base vs Xeon (AMX/oneDNN/NUMA/...) —
+  9. OptimizationProfilePlugin — base vs vendor-tuned (AMX/oneDNN/NUMA/...) —
                                swept & engagement-verified, not assumed
  10. HardwareTelemetryPlugin — pcm / dcgmi / topdown / Prometheus
                                (also VERIFIES optimization engagement)
@@ -487,11 +487,11 @@ class MemoryStorePlugin(ABC):
 # =============================================================================
 # 9. OPTIMIZATION PROFILE PLUGIN
 # =============================================================================
-# "base vs Xeon-optimized" is NOT a feature toggle. It is a swept variable,
+# "base vs vendor-tuned" is NOT a feature toggle. It is a swept variable,
 # exactly like routing_strategy. An OptimizationProfile owns a declarative
 # set of build/runtime/OS optimization axes and PROJECTS them into the
 # inference-backend and scheduler plugins. The benchmark measures what the
-# Xeon tuning actually buys for agentic workloads — it does not assume it.
+# CPU tuning actually buys for agentic workloads — it does not assume it.
 #
 # Two integrity rules, mirroring the routing-study safeguards:
 #
@@ -616,7 +616,7 @@ class HardwareTelemetryPlugin(ABC):
 
     Beyond raw metrics, this contract is the VERIFIER for optimization
     profiles (contract 9). `read_engagement_counters` must expose the
-    specific counters that prove a Xeon optimization engaged — AMX-active
+    specific counters that prove a CPU optimization engaged — AMX-active
     cycle ratio, hugepage fault ratio, NUMA-remote access ratio, accelerator
     queue depth — so OptimizationProfilePlugin.verify_engaged can abort arms
     where the claimed optimization silently fell back."""

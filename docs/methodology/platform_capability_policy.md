@@ -1,9 +1,9 @@
 # Platform Capability & Bandwidth Policy
 
-How AgentSysPerf behaves on hardware it was not written on — GNR, CWF, SRF,
-EPYC, ARM — and what it is allowed to claim on each.
+How AgentSysPerf behaves on hardware it was not written on — other x86
+generations, E-core-only parts, AMD, Arm — and what it is allowed to claim on each.
 
-Written after a Clearwater Forest bring-up (2026-07-28) surfaced a compounding
+Written after an E-core-only host bring-up (2026-07-28) surfaced a compounding
 9.2x error in bandwidth-utilization verdicts on an unrecognized platform.
 
 ## The principle
@@ -27,7 +27,7 @@ secondary path for parts absent from the table.
 Why: some hosts report a `model name` carrying no marketing SKU at all
 (e.g. `Intel(R) Processor`). Every marketing-substring match fails, and
 the old code returned `"Intel (unknown)"` — which then selected a fabricated
-bandwidth default. On a CWF host this produced a peak 3x too low.
+bandwidth default. On that host this produced a peak 3x too low.
 
 Rules:
 - **Never add a CPUID pair that has not been verified** against kernel headers
@@ -106,11 +106,11 @@ stamped `source="mlc"`.
 
 **Policy: a profile whose required ISA is absent refuses to apply.**
 
-Five of the six reference profiles target AMX. On a host without AMX (any
-E-core part — SRF, CWF — or non-Intel), an AMX profile would exercise the
+The Intel plugin's five reference profiles target AMX. On a host without AMX
+(any E-core part, or non-Intel), an AMX profile would exercise the
 AVX-512 or scalar fallback while labelling the result `amx_only`. That is not a
 degraded measurement; it is a mislabelled one, and it would silently corrupt
-any GNR-vs-CWF comparison.
+any P-core-vs-E-core comparison.
 
 Each `ProfileSpec` declares `requires` (matched against `PlatformInfo.has_*`):
 
@@ -150,7 +150,7 @@ markdown report flags a non-`performance` governor inline.
 
 `hardware_sku` has no schema DEFAULT (migration 0008). It was
 `'Intel Xeon Platinum 8592+'` — the SKU of the host the schema was written on —
-so any run that did not set it was labelled Emerald Rapids regardless of the
+so any run that did not set it was labelled with that SKU regardless of the
 silicon it ran on. `numa_policy` is `NULL` rather than `"unpinned"`, because
 nothing in the run path pins anything; the sweep path still sets it where it
 genuinely applies.
@@ -176,7 +176,7 @@ verdict; a wrong estimate corrupts every verdict that divides by it.
 ## Known gaps
 
 - **TMA is unavailable on E-core parts.** `perfspect metrics --list` reports 47
-  metrics on CWF and **zero** TMA buckets, so `tma_memory_bound` is legitimately
+  metrics on the E-core-only host and **zero** TMA buckets, so `tma_memory_bound` is legitimately
   `None` there. Analyzers must not depend on TMA as their only corroborating
   signal.
 
@@ -185,7 +185,7 @@ verdict; a wrong estimate corrupts every verdict that divides by it.
   plugin's `label_map` mapped only the four *top-level* TMA buckets, so no
   memory-bound key was produced **on any platform** — a gap in that map, not a
   property of the silicon. `memory_bandwidth.py` then hardcoded
-  `"tma_memory_bound": None` and cited the CWF observation as the reason,
+  `"tma_memory_bound": None` and cited the E-core observation as the reason,
   which baked one platform's capability into a platform benchmark and silently
   disabled the TMA clauses of `cross_numa_traffic` and `bandwidth_saturation`
   everywhere. The plugin now maps `TMA_..Memory_Bound(%)` (verified present at

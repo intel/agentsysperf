@@ -8,13 +8,13 @@
 
 """SweepSpec — the parameters of one concurrency-scaling sweep.
 
-A sweep characterizes how a Xeon box behaves as agent concurrency rises. The
+A sweep characterizes how a CPU host behaves as agent concurrency rises. The
 x-axis is **density = concurrency / vcpu_basis** ("agents per vCPU"), so a knee
-found on EMR is directly comparable to one found on a smaller box — the whole
-point of the colleague's normalization. On EMR (256 logical / 128 physical
-cores) we default the basis to physical cores and sweep densities into the
-high tail, because EMR sustains far more concurrent agents than the 8–16 vCPU
-AWS instances the original study used.
+found on a large server is directly comparable to one found on a smaller box —
+the whole point of the colleague's normalization. On a large server CPU (e.g.
+256 logical / 128 physical cores) we default the basis to physical cores and
+sweep densities into the high tail, because such a host sustains far more
+concurrent agents than the 8–16 vCPU AWS instances the original study used.
 """
 from __future__ import annotations
 
@@ -69,6 +69,16 @@ class SweepSpec:
     # LLM data plane.
     llm_mode: str = "replay"              # "replay" | "off" | "record"
     fixture: Optional[Path] = None
+    # How Terminus-2 waits for commands. "fixed" is stock Harbor (sleep the
+    # model's duration; a fast CPU idles, a slow CPU reads the screen early).
+    # "completion" runs src.agent_loops.terminus2_completion, which waits for
+    # each shell command to finish; use it for cross-CPU comparisons. Record
+    # and replay must use the same mode (the fixture carries it).
+    command_wait: str = "fixed"           # "fixed" | "completion"
+    # Replay validity policy (src.replay.proxy): abort fails a diverged trial;
+    # flag keeps it but the cell is marked invalid.
+    on_divergence: str = "abort"
+    allow_unverified_fixture: bool = False
 
     # Dataset resolution. When set, Harbor loads tasks from this local directory
     # (--path) instead of fetching the dataset from the registry (-d). Required

@@ -17,8 +17,28 @@ unit the proxy serves on replay, keyed by ``(trial_key, turn)``:
       "latency_ms": <int, wall-time of the recorded upstream call>,
       "wants_stream": <bool, whether the recording client asked to stream>,
       "response": { ...full OpenAI chat.completion JSON... },
-      "recorded_at": <int, unix seconds>
+      "recorded_at": <int, unix seconds>,
+      "observation": "<canonicalized text the agent saw before this turn>",
+      "observation_sha": "<sha256 of observation>",
+      "command_wait": "fixed" | "completion" | "agent",
+      "scripted_wait_s": <float, sum of command durations in the response>
     }
+
+``observation`` is what makes a replay VALID rather than merely complete. The
+response for (trial, turn) is only the right response if the agent arrived at
+that turn having seen the same command output as during recording. Replay
+compares each incoming observation against the recorded one and, by default,
+aborts the trial on divergence (a slow host whose command had not finished,
+a failed command, different tool output). Fixtures recorded before this field
+existed carry no observations and are refused for replay unless explicitly
+allowed, in which case every trial is reported as unverified.
+
+``command_wait`` records how the recording agent waited for commands:
+``fixed`` (Harbor Terminus-2 stock: sleep the model's ``duration``),
+``completion`` (src.agent_loops.terminus2_completion: wait for the command
+to finish) or ``agent`` (an agent that always executes to completion, e.g.
+AgentSysPerf's own LiteLLM loop). Replay refuses a fixture whose mode differs
+from the run's.
 
 The schema is intentionally response-only: the request is reconstructable from
 the agent's deterministic message history during replay, so storing it would
@@ -53,6 +73,15 @@ from typing import Dict, List, Tuple
 # logging.basicConfig().
 FIXTURE_MISS_STATUS = 400
 FIXTURE_MISS_MARKER = "fixture miss"
+# A diverged replay is as permanent as a miss: the recorded next response
+# answers an observation this run did not produce. 422, not 409: the OpenAI SDK
+# retries 409 Conflict. Agent loops that retry every exception (Terminus-2)
+# still repeat the request; the proxy re-raises those without re-counting.
+REPLAY_DIVERGENCE_STATUS = 422
+REPLAY_DIVERGENCE_MARKER = "replay divergence"
+# Markers an agent loop must treat as fatal to the trial.
+FATAL_REPLAY_MARKERS = (FIXTURE_MISS_MARKER, REPLAY_DIVERGENCE_MARKER)
+COMMAND_WAIT_MODES = ("fixed", "completion", "agent")
 
 
 @dataclass(frozen=True)
@@ -65,6 +94,14 @@ class FixtureStats:
     avg_turns: float
     single_turn_trials: int
     trials: Dict[str, int]  # trial_key -> number of turns
+    # Entries carrying an observation fingerprint (0 = legacy fixture).
+    n_with_observation: int = 0
+    command_wait_modes: Tuple[str, ...] = ()
+
+    @property
+    def verifiable(self) -> bool:
+        """Every entry carries an observation, so replay can check validity."""
+        return self.n_entries > 0 and self.n_with_observation == self.n_entries
 
 
 def load_fixture(path: Path) -> Dict[str, Dict[int, dict]]:
@@ -97,6 +134,7 @@ def fixture_stats(path: Path) -> FixtureStats:
     n_entries = sum(trials.values())
     avg_turns = (n_entries / n_trials) if n_trials else 0.0
     single = sum(1 for n in trials.values() if n <= 1)
+    entries = [e for turns in index.values() for e in turns.values()]
     return FixtureStats(
         path=path,
         n_entries=n_entries,
@@ -104,6 +142,8 @@ def fixture_stats(path: Path) -> FixtureStats:
         avg_turns=avg_turns,
         single_turn_trials=single,
         trials=trials,
+        n_with_observation=sum(1 for e in entries if "observation_sha" in e),
+        command_wait_modes=tuple(sorted({e.get("command_wait", "unknown") for e in entries})),
     )
 
 
@@ -112,6 +152,8 @@ def validate_fixture(
     *,
     min_trials: int = 1,
     min_avg_turns: float = 1.0,
+    require_observations: bool = True,
+    command_wait: str | None = None,
 ) -> Tuple[bool, List[str], FixtureStats]:
     """Gate a fixture before replay.
 
@@ -134,7 +176,25 @@ def validate_fixture(
             f"avg turns/trial {stats.avg_turns:.1f} (want >= {min_avg_turns}) — "
             f"record pass may have aborted early"
         )
+    if require_observations and stats.n_entries and not stats.verifiable:
+        issues.append(
+            f"{stats.n_entries - stats.n_with_observation}/{stats.n_entries} entries "
+            f"carry no observation fingerprint, so replay cannot verify that this "
+            f"host saw the same command output; re-record, or allow unverified "
+            f"replay explicitly"
+        )
+    declared = set(stats.command_wait_modes) - {"unknown"}  # legacy: undeclared
+    if command_wait is not None and declared and declared != {command_wait}:
+        issues.append(
+            f"fixture was recorded with command_wait={sorted(declared)} "
+            f"but this run uses {command_wait!r}; the recorded trajectory does not "
+            f"apply"
+        )
     return len(issues) == 0, issues, stats
 
 
-__all__ = ["FixtureStats", "load_fixture", "fixture_stats", "validate_fixture"]
+__all__ = [
+    "COMMAND_WAIT_MODES", "FATAL_REPLAY_MARKERS", "FIXTURE_MISS_MARKER",
+    "FIXTURE_MISS_STATUS", "FixtureStats", "REPLAY_DIVERGENCE_MARKER",
+    "REPLAY_DIVERGENCE_STATUS", "fixture_stats", "load_fixture", "validate_fixture",
+]

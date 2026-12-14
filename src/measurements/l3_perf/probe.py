@@ -319,7 +319,7 @@ class L3PerfMeasurement(NullMeasurement):
         # in which every event reads back a near-identical ~1e18 count, giving
         # IPC ~= 1.0 and miss rates ~= 100% (sometimes >100%) — numbers the
         # analyzers turn into confident, wrong verdicts. Two triggers observed
-        # on a 288-core Clearwater Forest host:
+        # on a 288-core CPU host:
         #   - an exclusive-PMU collector holding the counters (every interval corrupt)
         #   - heavy event multiplexing under contention for a limited number of
         #     PMU slots (bursty: 26% of intervals over a 21-min run, in 54

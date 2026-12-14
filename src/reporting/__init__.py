@@ -9,6 +9,7 @@
 """Visualization and reporting infrastructure for AgentSysPerf results."""
 
 from src.reporting.markdown_report import MarkdownReportGenerator
-from src.reporting.xeon_pptx import XeonPowerPointGenerator
 
-__all__ = ["XeonPowerPointGenerator", "MarkdownReportGenerator"]
+# The Intel-branded PowerPoint generator moved to the Intel plugin
+# (plugins/intel, agentsysperf_intel.reporting.xeon_pptx).
+__all__ = ["MarkdownReportGenerator"]

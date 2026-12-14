@@ -8,7 +8,7 @@
 #============================ end_copyright_notice =============================
 
 # AgentSysPerf 0.1.0-RC1 Field Testing Script
-# Runs on CWF (Xeon) hardware to validate RC1 workflows
+# Runs on the target CPU host to validate RC1 workflows
 
 set -e
 
@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 echo "================================================================================"
-echo "  AgentSysPerf 0.1.0-RC1 Field Testing on CWF (Xeon)"
+echo "  AgentSysPerf 0.1.0-RC1 Field Testing on $(lscpu | sed -n 's/^Model name: *//p' | head -1)"
 echo "================================================================================"
 echo ""
 

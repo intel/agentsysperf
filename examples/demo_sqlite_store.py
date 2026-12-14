@@ -25,6 +25,7 @@ from pathlib import Path
 
 from src.protocols import AnalysisResult
 from src.storage import SQLiteResultStore
+from src.platform.detect import detect_platform
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -48,8 +49,8 @@ def main() -> None:
         run_id=run_id,
         metadata={
             "start_time": int(time.time()),
-            "hardware_sku": "Intel Xeon Platinum 8592+",
-            "model": "claude-3-opus-20240229",
+            "hardware_sku": detect_platform().model_name,
+            "model": "<llm model>",
             "total_tasks": 3,
             "passed_tasks": 2,
             "optimization_profile": "base",

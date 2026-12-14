@@ -97,6 +97,6 @@ perf-counter access (for the cache/mem-BW attribution).
 - **"Per-core speed doesn't matter at scale."** Not shown. Reason's *share*
   falls with concurrency, but its *absolute* latency stays large; a faster core
   still shrinks it. Proving the per-core-speed argument requires comparing a
-  fast-fewer-core vs. slow-more-core CPU (or Arm vs. Xeon) — one box cannot.
+  fast-fewer-core vs. slow-more-core CPU (or one CPU architecture vs. another) — one box cannot.
 - **Cache/chiplet-tax effects.** Needs L3/mem-BW counters (perf access), absent
   in the current sandbox.

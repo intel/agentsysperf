@@ -29,8 +29,9 @@ import time
 from pathlib import Path
 
 from src.protocols import AnalysisResult
-from src.reporting import XeonPowerPointGenerator
+from agentsysperf_intel.reporting import XeonPowerPointGenerator  # pip install -e plugins/intel
 from src.storage import SQLiteResultStore
+from src.platform.detect import detect_platform
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -243,8 +244,8 @@ def main() -> None:
         metadata={
             "start_time": int(time.time()),
             "end_time": int(time.time()) + 300,
-            "hardware_sku": "Intel Xeon Platinum 8592+ (EMR)",
-            "model": "claude-3-sonnet-20240229",
+            "hardware_sku": detect_platform().model_name,
+            "model": "<llm model>",
             "total_tasks": len(tasks),
             "passed_tasks": sum(1 for t in tasks if t["passed"]),
             "optimization_profile": "base",

@@ -17,8 +17,14 @@ Follows the upstream tau-bench runner pattern:
   - Connects to a local vLLM server via LiteLLM
   - Records per-task timing breakdown (LLM inference vs tool execution)
 
-When tau2 is not installed, falls back to sample tasks for testing the
-adapter protocol without a live vLLM server.
+Scoring is tau2's own reward (``reward_info.reward`` in the simulation
+results file), not "the run did not crash": a task passes only when every
+trial earned reward 1.0. If the results cannot be read the task is UNSCORED
+(``passed=False``, ``extra["scored"]=False``).
+
+There are no silent fallbacks: a missing tau2 or an unloadable domain
+raises. The built-in sample tasks are for protocol tests only, are used
+only with ``use_sample_tasks=True``, and are never scored.
 
 Reference: https://github.com/sierra-research/tau-bench
 """
@@ -434,7 +440,13 @@ class TauBenchAdapter:
         task_split_name: str = "base",
         temperature: float = 0.0,
         seed: int = 42,
+        use_sample_tasks: bool = False,
+        results_reader: Optional[Any] = None,
     ) -> None:
+        self._use_samples = use_sample_tasks
+        # (save_to, task_id) -> list of per-trial rewards | raises. Injectable
+        # for tests; defaults to reading tau2's simulation results file.
+        self._results_reader = results_reader or _read_tau2_rewards
         self._domain = domain
         self._model_name = model_name
         self._vllm_base_url = vllm_base_url
@@ -505,8 +517,18 @@ class TauBenchAdapter:
         task_id = task.extra["task_id"]
         logger.info(f"Running tau2 task {task_id} (domain: {self._domain})")
 
+        if self._use_samples:
+            # Sample tasks have no tau2 environment, user simulator or
+            # reward model behind them; there is nothing to run.
+            raise RuntimeError(
+                f"{task.id} is a built-in sample task (protocol tests only) "
+                "and cannot be run or scored"
+            )
         if not self._tau2_available:
-            return self._run_task_fallback(task, agent_invoker=agent_invoker)
+            # Previously a one-shot agent_invoker call that passed whenever it
+            # did not raise. That is not tau-bench.
+            raise RuntimeError("tau2 is not importable; tau-bench cannot run "
+                               "(pip install tau2-bench)")
 
         if not self._patches_installed:
             self._setup_tau2_env()
@@ -569,40 +591,50 @@ class TauBenchAdapter:
             pass
 
     def _load_tasks(self) -> list[dict]:
-        """Load tasks from tau2 domain or return sample tasks."""
+        """Load tasks from the tau2 domain (samples only when explicitly requested)."""
         if self._tasks_cache is not None:
             return self._tasks_cache
 
-        if self._tau2_available:
-            try:
-                import tau2.registry as reg
-                loader = reg.get_tasks_loader(self._domain)
-                raw_tasks = loader()
-                self._tasks_cache = []
-                for t in raw_tasks:
-                    d = t.model_dump()
-                    scenario = d.get("user_scenario") or {}
-                    instructions = scenario.get("instructions") or {}
-                    reason = instructions.get("reason_for_call", "")
-                    self._tasks_cache.append({
-                        "id": str(d["id"]),
-                        "user_instruction": reason,
-                        "domain": instructions.get("domain", self._domain),
-                    })
-                logger.info(f"Loaded {len(self._tasks_cache)} tasks from tau2 domain '{self._domain}'")
-                return self._tasks_cache
-            except Exception as e:
-                logger.warning(f"Could not load tau2 tasks: {e}")
-
-        self._tasks_cache = self._generate_sample_tasks()
-        return self._tasks_cache
+        if self._use_samples:
+            logger.warning("tau-bench: using built-in SAMPLE tasks (protocol "
+                           "test only; not runnable, never scored)")
+            self._tasks_cache = self._generate_sample_tasks()
+            return self._tasks_cache
+        if not self._tau2_available:
+            raise RuntimeError("tau2 is not importable; cannot load tau-bench "
+                               f"domain {self._domain!r} (pip install tau2-bench)")
+        try:
+            import tau2.registry as reg
+            loader = reg.get_tasks_loader(self._domain)
+            raw_tasks = loader()
+            self._tasks_cache = []
+            for t in raw_tasks:
+                d = t.model_dump()
+                scenario = d.get("user_scenario") or {}
+                instructions = scenario.get("instructions") or {}
+                reason = instructions.get("reason_for_call", "")
+                self._tasks_cache.append({
+                    "id": str(d["id"]),
+                    "user_instruction": reason,
+                    "domain": instructions.get("domain", self._domain),
+                })
+            logger.info(f"Loaded {len(self._tasks_cache)} tasks from tau2 domain '{self._domain}'")
+            return self._tasks_cache
+        except Exception as e:
+            raise RuntimeError(
+                f"Could not load tau2 tasks for domain {self._domain!r}: {e}"
+            ) from e
 
     def _run_tau2_task(self, task: TaskSpec) -> TaskResult:
         """Run a single task through tau2's runner."""
         from tau2.cli import main as tau2_main
 
         task_id = task.extra["task_id"]
-        save_to = f"agentsysperf_{self._domain}_{task_id}"
+        # Unique per run: with --auto-resume a reused name resumes the previous
+        # run's results file, so a rerun would score stale simulations
+        # without executing (or measuring) anything.
+        import uuid
+        save_to = f"agentsysperf_{self._domain}_{task_id}_{uuid.uuid4().hex[:8]}"
         llm_args = json.dumps({
             "temperature": self._temperature,
             "api_base": self._vllm_base_url,
@@ -650,10 +682,21 @@ class TauBenchAdapter:
                     sim_data = data
                     break
 
-        passed = exit_status == "ok"
-        reward = 1.0 if passed else 0.0
-
-        extra: dict[str, Any] = {"exit_status": exit_status}
+        extra: dict[str, Any] = {"exit_status": exit_status, "scored": False}
+        passed, reward = False, 0.0
+        try:
+            rewards = self._results_reader(save_to, task_id)
+        except Exception as e:  # noqa: BLE001 — recorded, never counted as pass
+            rewards = None
+            extra["unscored_reason"] = f"tau2 results unreadable: {type(e).__name__}: {e}"
+        if rewards:
+            extra["scored"] = True
+            extra["trial_rewards"] = list(rewards)
+            reward = sum(rewards) / len(rewards)
+            # tau-bench's pass criterion: reward 1.0 on every trial.
+            passed = all(r >= 1.0 - 1e-9 for r in rewards)
+        elif rewards is not None:
+            extra["unscored_reason"] = "tau2 results hold no simulation for this task"
         if sim_data:
             extra.update({
                 "start_time": sim_data.get("start_time"),
@@ -673,40 +716,11 @@ class TauBenchAdapter:
             task_id=task.id,
             passed=passed,
             reward=reward,
-            error=None if passed else exit_status,
+            error=None if exit_status == "ok" else exit_status,
             extra=extra,
         )
 
-    # ─── Fallback: sample tasks when tau2 is unavailable ────────────
-
-    def _run_task_fallback(
-        self, task: TaskSpec, *, agent_invoker: AgentInvoker
-    ) -> TaskResult:
-        """Run task using AgentInvoker when tau2 is not installed."""
-        logger.warning("tau2 not available; running in fallback mode via agent_invoker")
-
-        prompt = f"Customer Service ({self._domain}): {task.instruction}"
-        t0 = time.time()
-        try:
-            response = agent_invoker.invoke(
-                instruction=prompt,
-                metadata={"domain": self._domain, "task_type": "customer_service"},
-                session_hint=task.id,
-            )
-            wall_time = time.time() - t0
-            return TaskResult(
-                task_id=task.id,
-                passed=True,
-                reward=0.5,
-                extra={"wall_time_s": wall_time, "mode": "fallback"},
-            )
-        except Exception as e:
-            return TaskResult(
-                task_id=task.id,
-                passed=False,
-                reward=0.0,
-                error=str(e),
-            )
+    # ─── Sample tasks (protocol tests only) ─────────────────────────
 
     def _generate_sample_tasks(self) -> list[dict]:
         """Sample tasks for protocol testing."""
@@ -733,6 +747,28 @@ class TauBenchAdapter:
                 ),
             },
         ]
+
+
+def _read_tau2_rewards(save_to: str, task_id: str) -> list:
+    """Per-trial rewards for ``task_id`` from tau2's saved simulation results.
+
+    tau2 writes ``<DATA_DIR>/simulations/<save_to>.json`` with a
+    ``simulations`` list whose entries carry ``task_id`` and
+    ``reward_info.reward``. Raises when the file is missing or malformed.
+    """
+    from tau2.utils.utils import DATA_DIR
+
+    path = Path(DATA_DIR) / "simulations" / f"{save_to}.json"
+    data = json.loads(path.read_text())
+    out = []
+    for sim in data.get("simulations", []):
+        if str(sim.get("task_id")) != str(task_id):
+            continue
+        info = sim.get("reward_info") or {}
+        if "reward" not in info:
+            raise ValueError(f"simulation for {task_id} in {path} has no reward")
+        out.append(float(info["reward"]))
+    return out
 
 
 __all__ = ["TauBenchAdapter"]

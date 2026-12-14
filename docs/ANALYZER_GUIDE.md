@@ -238,7 +238,7 @@ a measured sweep.
 
 **Example:** A Terminal-Bench sweep from 0.25 to 3.0 agents/vCPU shows throughput peaking at 1.0, then flat. Verdict: `cpu_bound` at knee=1.0, confidence=0.92. **Next step:** Optimize the benchmark's hot loops with AMX or vectorization.
 
-**Thresholds** (EMR estimates, adjust for your platform):
+**Thresholds** (reference-CPU estimates, adjust for your platform):
 - `RUNQUEUE_OVERSUB_RATIO = 1.5` — runqueue > 1.5× cores
 - `CPU_SATURATION_PEAK = 95%` — cpu_peak threshold
 - `CPU_SATURATION_AVG = 80%` — cpu_avg threshold
@@ -299,7 +299,7 @@ a measured sweep.
 - You need fine-grained TMA (not just IPC + cache miss)
 - You have a dedicated run with exclusive PMU access
 - You want vendor-specific counter interpretation (e.g., E-core vs P-core on Hybrid architectures)
-- You're tuning for a specific SKU (Emerald Rapids, Sierra Forest, etc.)
+- You're tuning for a specific SKU (a given P-core or E-core generation, etc.)
 
 **Note:** EMON requires `sudo` and exclusive PMU access. Run it separately from regular benchmarks.
 

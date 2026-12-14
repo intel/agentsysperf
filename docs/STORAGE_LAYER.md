@@ -118,7 +118,7 @@ exist today, so filtering an unpromoted key is a full scan + `json_extract`.)
 | Filesystem (`$AGENTSYSPERF_HOME/artifacts/`) | bulk evidence (EMON CSVs, plots) | DB stores **pointers only** |
 | Prometheus / Grafana | live-watch | "never the source of a published number" (§8b). The exporter branches on only `l1`/`l3`/`perfspect`, silently dropping `l1_system` and `emon`, so its aggregates *will* disagree with SQL over this DB. |
 | Langfuse | its own Postgres/ClickHouse/S3 | never merged; only `run_id` joins. SQLite is authoritative for tokens/cost — Langfuse's LiteLLM callback under-reports prompt tokens in multi-turn loops (measured 400,760 vs 22,904). |
-| `harness/results/` | a colleague's 18+ GNR baselines | **never read or written by any phase** (HARD RULE) |
+| `harness/results/` | 18+ reference-host baselines | **never read or written by any phase** (HARD RULE) |
 
 ---
 
@@ -618,7 +618,7 @@ per density point × replicate) and sits **above** `runs`.
 | `sweep_id` | TEXT PK | Sweep identifier | TEXT PK → `notnull=0`. **Critical overload:** the same string is also inserted as a `runs.run_id` placeholder so the scaling verdict (filed under `analyzer_verdicts.run_id = sweep_id`) has an FK parent. A sweep_id appears in **three tables as three different logical things**. |
 | `created_at` | INTEGER `NOT NULL` | Unix epoch seconds; sort key for `query_sweeps` | No default; the writer coerces a missing key to `0`, so such a sweep sorts last rather than erroring. |
 | `hardware_sku` | TEXT | CPU SKU of the sweep host | Duplicated on every cell's `runs.hardware_sku` with no consistency enforcement. Unlike `runs.hardware_sku` there is **no DDL default** here. |
-| `vcpu_basis` | INTEGER | The **denominator** for density — vCPU count (physical cores on EMR) | **The most important column for not misreading a sweep.** `density = concurrency / vcpu_basis`, so comparing density across sweeps with different `vcpu_basis` (or different `vcpu_basis_kind`) compares different things. |
+| `vcpu_basis` | INTEGER | The **denominator** for density — vCPU count (physical cores on SMT hosts) | **The most important column for not misreading a sweep.** `density = concurrency / vcpu_basis`, so comparing density across sweeps with different `vcpu_basis` (or different `vcpu_basis_kind`) compares different things. |
 | `vcpu_basis_kind` | TEXT | What `vcpu_basis` counts: `physical_cores` / `logical_cpus` | Disambiguates a 2× SMT factor. Convention only. **A NULL here makes every density in the sweep uninterpretable.** |
 | `numa_policy` | TEXT | `unpinned` / `socket_pinned` / `interleaved` | Duplicated on `runs.numa_policy`, no enforcement that they agree. **Stored but never applied** by the sweep runner (§8), so `socket_pinned` and `unpinned` sweeps ran byte-identical. |
 | `model` | TEXT | Model used | `'agentsysperf-proxy'` means the LLM was **replayed**, not called. |
@@ -1961,7 +1961,7 @@ reproducible-by-record** — say so rather than omitting the field.
 | Measured DuckDB-vs-SQLite crossover on real data | **NOT DONE.** The ~10–15k-row figure is asserted, never measured; the plan itself rates the claim medium confidence. | §8b Caveats |
 | OTel emission from `track_span` (gen_ai.* + cost + run_id) → Langfuse + Tempo | **PLANNED.** Phases 0–2 done; Phase 3 unshipped. `gen_ai.*` is experimental and OTel defines no cost attribute. | internal trace-analytics plan |
 | L2 flame graphs | **NO-GO as specified, deferred.** Three independently fatal reasons. | `phase_metrics_and_L2_plan.md` Feature B |
-| L4 (scheduler/SMT/GIL), L5 (socket/uncore via intel_pcm) measurement layers | L4 **PLANNED**; L5 **externally blocked** on Intel PMU event codes for EMR. Do not expect an uncore layer. | `measurement_layers.md` |
+| L4 (scheduler/SMT/GIL), L5 (socket/uncore via intel_pcm) measurement layers | L4 **PLANNED**; L5 **externally blocked** on vendor PMU event codes for the reference CPU. Do not expect an uncore layer. | `measurement_layers.md` |
 | NetworkTelemetry (Protocol 6), Recommender (Protocol 7), public HTML report / MLPerf-style leaderboard, CSV + OTEL-JSON export | **DEFERRED post-v1.0.** No storage tables specified. | internal release plan §6 |
 
 ### 8.3 The standing rule

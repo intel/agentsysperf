@@ -110,14 +110,14 @@ def test_default_uarch_source_is_the_unresolved_sentinel():
     assert not info.uarch_is_known
 
 
-def test_amd_and_arm_still_resolve():
-    """CPUID matching is Intel-only; other vendors keep the string path."""
+def test_amd_and_arm_string_fallback():
+    """Without CPUID/MIDR identity, the SKU / lscpu name path still resolves."""
     uarch, source = _identify_microarch("AuthenticAMD", "AMD EPYC 9654 96-Core Processor")
     assert uarch == "Zen 4 (Genoa)"
     assert source == "sku_string"
 
     uarch, source = _identify_microarch("ARM", "Neoverse-V2")
-    assert uarch == "Neoverse V2 (Grace)"
+    assert uarch == "Neoverse V2"
     assert source == "sku_string"
 
 
@@ -275,3 +275,117 @@ def test_detect_platform_is_self_consistent():
         assert abs(
             info.dram_bw_per_node_gbs - info.dram_bw_total_gbs / info.numa_nodes
         ) < 0.01
+
+
+# ─── AMD: CPUID identity, SKU fixes, L3 instance counting ───────────────
+
+def test_amd_cpuid_identifies_turin_from_real_host_values():
+    """EPYC 9755 lscpu: CPU family 26, Model 2."""
+    uarch, source = _identify_microarch(
+        "AuthenticAMD", "AMD EPYC 9755 128-Core Processor", family=26, model=2)
+    assert (uarch, source) == ("Zen 5 (Turin)", "cpuid")
+
+
+def test_9b14_is_genoa_not_turin():
+    uarch, _ = _identify_microarch("AuthenticAMD", "AMD EPYC 9B14")
+    assert uarch == "Zen 4 (Genoa)"
+
+
+def test_turin_bandwidth_is_ddr5_6000_not_4800():
+    p = PlatformInfo(vendor="AuthenticAMD", microarchitecture="Zen 5 (Turin)", sockets=2)
+    assert _estimate_bandwidth(p) == 2 * 576.0
+    p = PlatformInfo(vendor="AuthenticAMD", microarchitecture="Zen 4 (Genoa)", sockets=1)
+    assert _estimate_bandwidth(p) == 461.0
+
+
+def test_bergamo_siena_ambiguity_yields_no_estimate():
+    p = PlatformInfo(vendor="AuthenticAMD", microarchitecture="Zen 4c (Bergamo/Siena)")
+    assert _estimate_bandwidth(p) is None
+
+
+def _fake_cpu_tree(root, groups, size="32768K"):
+    """groups: list of CPU-id lists that share one L3 instance."""
+    for cpus in groups:
+        shared = f"{cpus[0]}-{cpus[-1]}"
+        for c in cpus:
+            d = root / f"cpu{c}" / "cache" / "index3"
+            d.mkdir(parents=True)
+            (d / "shared_cpu_list").write_text(shared + "\n")
+            (d / "size").write_text(size)
+
+
+def test_l3_counts_every_ccx_on_epyc(tmp_path):
+    """One socket, 16 CCX x 8 cores: 16 instances, not 1 (the old bug)."""
+    from src.platform.detect import _count_cache_instances
+
+    _fake_cpu_tree(tmp_path, [list(range(i * 8, i * 8 + 8)) for i in range(16)])
+    assert _count_cache_instances("index3", tmp_path) == 16
+
+
+def test_l3_counts_one_per_socket_on_xeon(tmp_path):
+    from src.platform.detect import _count_cache_instances
+
+    _fake_cpu_tree(tmp_path, [list(range(0, 4)), list(range(4, 8))])
+    assert _count_cache_instances("index3", tmp_path) == 2
+
+
+# ─── Arm: MIDR identity from /proc/cpuinfo ───────────────────────────────
+
+_NEOVERSE_V2_CPUINFO = """processor\t: 0
+BogoMIPS\t: 2000.00
+Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 svesm4 flagm2 frint svei8mm svebf16 i8mm bf16 dgh bti
+CPU implementer\t: 0x41
+CPU architecture: 8
+CPU variant\t: 0x0
+CPU part\t: 0xd4f
+CPU revision\t: 1
+"""
+
+
+def _detect_with_cpuinfo(monkeypatch, text):
+    import builtins
+    import io
+
+    from src.platform import detect
+
+    real_open = builtins.open
+
+    def fake_open(path, *a, **k):
+        if str(path) == "/proc/cpuinfo":
+            return io.StringIO(text)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    info = PlatformInfo()
+    detect._detect_cpu(info)
+    detect._detect_capabilities(info)
+    return info
+
+
+def test_arm_identified_from_midr(monkeypatch):
+    info = _detect_with_cpuinfo(monkeypatch, _NEOVERSE_V2_CPUINFO)
+    assert info.vendor == "ARM"
+    assert info.is_arm and not info.is_intel and not info.is_amd
+    assert (info.cpu_implementer, info.cpu_part) == (0x41, 0xD4F)
+    assert info.microarchitecture == "Neoverse V2"
+    assert info.uarch_source == "cpuid"
+    assert info.uarch_is_known
+
+
+def test_arm_features_line_sets_sve_not_x86_flags(monkeypatch):
+    info = _detect_with_cpuinfo(monkeypatch, _NEOVERSE_V2_CPUINFO)
+    assert info.has_sve and info.has_sve2 and not info.has_sme
+    assert not info.has_avx2 and not info.has_avx512 and not info.has_amx
+
+
+def test_unknown_arm_part_is_reported_unknown(monkeypatch):
+    text = _NEOVERSE_V2_CPUINFO.replace("0xd4f", "0xfff")
+    info = _detect_with_cpuinfo(monkeypatch, text)
+    assert info.is_arm
+    assert info.uarch_source == "none"
+    assert "unknown" in info.microarchitecture.lower()
+
+
+def test_arm_has_no_fabricated_bandwidth():
+    p = PlatformInfo(vendor="ARM", microarchitecture="Neoverse V2")
+    assert _estimate_bandwidth(p) is None

@@ -30,6 +30,7 @@ plugs into the same adapter without code changes.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,6 +53,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class HostExecutionRefused(RuntimeError):
+    """A task has no sandbox and host execution was not explicitly allowed."""
+
+
 class TerminalBenchAdapter:
     """Drives Terminal-Bench tasks through any :class:`AgentInvoker`.
 
@@ -70,8 +75,16 @@ class TerminalBenchAdapter:
     environment_factory:
         Optional callable ``(TerminalBenchTask) -> EnvironmentBackend``
         that provisions a fresh env per task.  Defaults to
-        :class:`StandaloneEnvironment` (no Docker).  Pass a Harbor
-        adapter factory for full benchmark runs.
+        a Harbor container when the task carries a Harbor handle.
+    allow_host_exec:
+        Permit tasks with no sandbox (no factory, no Harbor handle) to run
+        on THIS host via :class:`StandaloneEnvironment`. Off by default:
+        the agent's commands are LLM-generated, so running them on the
+        host is a lab-safety risk and measures a different system than
+        the containerised benchmark. A task with no sandbox and no opt-in
+        raises :class:`HostExecutionRefused` (abort, don't degrade). The
+        environment variable ``AGENTSYSPERF_ALLOW_HOST_EXEC=1`` is the
+        equivalent opt-in for CLI/driver runs.
     """
 
     name = "terminal_bench"
@@ -84,7 +97,11 @@ class TerminalBenchAdapter:
         environment_factory: Optional[Any] = None,
         resource_budget: Optional[ResourceBudget] = None,
         force_build: bool = True,
+        allow_host_exec: Optional[bool] = None,
     ) -> None:
+        if allow_host_exec is None:
+            allow_host_exec = os.environ.get("AGENTSYSPERF_ALLOW_HOST_EXEC", "") == "1"
+        self._allow_host_exec = bool(allow_host_exec)
         self._dataset_loader = dataset_loader
         self._environment_factory = environment_factory
         self._resource_budget = resource_budget
@@ -270,7 +287,9 @@ class TerminalBenchAdapter:
         """Build the environment handle the agent will operate in.
 
         If task carries Harbor metadata (task.extra['harbor']), provisions
-        a Harbor Docker container. Otherwise falls back to StandaloneEnvironment.
+        a Harbor Docker container. A task with no sandbox runs on the host
+        ONLY when host execution was explicitly allowed; otherwise this
+        raises :class:`HostExecutionRefused`.
         """
         if self._environment_factory is not None:
             env = self._environment_factory(task)
@@ -302,11 +321,26 @@ class TerminalBenchAdapter:
             self._pin_environment(env, task)
             return env
 
-        # Default: standalone subprocess env for Phase A/B smoke runs.
+        # No sandbox for this task. Never fall through to host execution
+        # silently: the agent's shell commands are model-generated.
+        if not self._allow_host_exec:
+            raise HostExecutionRefused(
+                f"Task {task.id!r} has no sandbox (no Harbor handle and no "
+                f"environment_factory). Refusing to run LLM-generated commands "
+                f"on this host. Load tasks through Harbor, pass an "
+                f"environment_factory, or opt in explicitly with "
+                f"allow_host_exec=True / AGENTSYSPERF_ALLOW_HOST_EXEC=1 for "
+                f"development smoke runs."
+            )
+        logger.warning(
+            "TerminalBenchAdapter: %s runs on the HOST (allow_host_exec opt-in); "
+            "results are not comparable to sandboxed runs", task.id,
+        )
         from src.benchmarks.terminal_bench.environment import (
             StandaloneEnvironment,
         )
         env = StandaloneEnvironment()
+        env.execution_target = "host"
         self._pin_environment(env, task)
         return env
 
@@ -344,10 +378,12 @@ class TerminalBenchAdapter:
         for cmd in setup:
             res = self._exec_in_env(env, cmd, timeout_sec=30.0)
             if res is None:
-                logger.warning(
-                    "TerminalBenchAdapter: setup skipped for %s (no exec on env)", task.id,
+                # Skipping setup would run the agent against an unseeded
+                # environment and score it as if the task were intact.
+                raise RuntimeError(
+                    f"Setup for {task.id} cannot run: environment "
+                    f"{type(env).__name__} exposes no exec"
                 )
-                return
             if res.return_code != 0:
                 raise RuntimeError(
                     f"Setup failed for {task.id}: '{cmd}' exited {res.return_code}\n"
@@ -613,8 +649,10 @@ class TerminalBenchAdapter:
         """Score the agent's output against the task's test oracle.
 
         If an oracle was supplied (Phase B inline shell oracle, Phase C
-        Harbor test container), its result is authoritative. Otherwise
-        fall back to the agent's self-reported passed/reward.
+        Harbor test container), its result is authoritative. Without an
+        oracle verdict the task is UNSCORED: it does not pass, whatever the
+        agent says about itself (``extra["scored"]`` is False and the agent's
+        claim is kept in ``agent_self_reported_passed`` for inspection).
         """
         def _get(name: str, default: Any = None) -> Any:
             if hasattr(raw_result, name):
@@ -627,8 +665,8 @@ class TerminalBenchAdapter:
             passed = oracle_passed
             reward = 1.0 if passed else 0.0
         else:
-            passed = bool(_get("passed", False))
-            reward = float(_get("reward", 1.0 if passed else 0.0))
+            passed = False
+            reward = 0.0
 
         error = _get("error")
         traj = _get("trajectory_path")
@@ -644,6 +682,7 @@ class TerminalBenchAdapter:
                 "measured_s": measured_s,
                 "raw_result_type": type(raw_result).__name__,
                 "oracle_run": oracle_passed is not None,
+                "scored": oracle_passed is not None,
                 "agent_self_reported_passed": bool(_get("passed", False)),
                 "submitted": bool(_get("submitted", False)),
                 "num_turns": _get("num_turns", 0),
@@ -652,4 +691,4 @@ class TerminalBenchAdapter:
         )
 
 
-__all__ = ["TerminalBenchAdapter"]
+__all__ = ["HostExecutionRefused", "TerminalBenchAdapter"]

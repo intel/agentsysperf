@@ -133,11 +133,11 @@ SOLUTIONS = {
         prerequisites="Restructure data access to tile-sized blocks fitting L3",
     ),
     "cache_partitioning": Solution(
-        name="Cache Partitioning (Intel RDT/CAT)",
+        name="Cache Partitioning (resctrl: Intel RDT CAT / AMD PQoS / Arm MPAM)",
         category="hardware",
         applicability="Noisy neighbor evicting hot data from shared L3",
         expected_impact="Guarantee L3 allocation; eliminate inter-workload thrashing",
-        prerequisites="Intel RDT support (Xeon SP/AP); resctrl filesystem",
+        prerequisites="Cache-allocation support exposed through the Linux resctrl filesystem (Intel RDT, AMD PQoS or Arm MPAM)",
     ),
     "memory_interleaving": Solution(
         name="Memory Interleaving (STRIPE mode)",
@@ -196,7 +196,7 @@ PATTERNS = {
         name="Cross-NUMA Memory Traffic",
         description=(
             "Significant fraction of memory accesses go to remote NUMA nodes. "
-            "Each hop adds 25ns latency penalty (Granite Rapids). "
+            "Each hop adds a remote-access latency penalty (~25ns on the reference CPU; measure it on yours). "
             "Workload is not pinned or data is allocated on wrong node."
         ),
         solutions=["numa_pinning", "memory_local_scheduling", "workload_isolation"],
@@ -341,7 +341,7 @@ class MemoryBandwidthAnalyzer:
             recommendations = [
                 "No significant memory subsystem bottleneck detected.",
                 "Workload appears compute-bound or balanced.",
-                "Consider compute-focused optimizations (AMX, vectorization, batching).",
+                "Consider compute-focused optimizations: the matrix/vector units this platform has (e.g. AMX, AVX-512, SVE/SME), vectorization, batching.",
             ]
             if not measured_memory:
                 recommendations.insert(0, (
