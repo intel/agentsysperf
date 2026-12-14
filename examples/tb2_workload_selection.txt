@@ -1,7 +1,10 @@
-# Terminal-Bench 2: Curated Workload Selection for Xeon EMR Benchmarking
+# Terminal-Bench 2: Curated CPU-Centric Workload Selection
 #
-# 15 CPU-centric tasks organized by computational intensity
-# Selection criteria: duration, execution%, CPU utilization, avoiding network-heavy tasks
+# 15 CPU-centric tasks organized by computational intensity.
+# Selection criteria: duration, execution%, CPU utilization, avoiding
+# network-heavy tasks. The criteria are platform-independent: the same list is
+# meant to be run unchanged on every CPU under comparison. No task was chosen
+# for how it is expected to rank one vendor or SKU against another.
 
 # ==============================================================================
 # LIGHT WORKLOAD (5 tasks)
@@ -104,20 +107,14 @@ terminal-bench/hash-computation
 # - Heavy: 5 tasks × ~600s = 3000s (~50 min)
 # Total: ~55 min (assumes some task failures hit max timeout)
 
-# Hardware context:
-# - Intel Xeon Platinum 8592+ (Emerald Rapids)
-# - 112 cores, 2.0-3.9 GHz
-# - L3: 350 MB (large enough for most tasks → l3_resident verdict)
-# - Memory: 512 GB DDR5-4800
-# - Storage: NVMe (low I/O wait)
+# Example reference host (where the timings above were taken; NOT a selection
+# criterion, and the expectations below are not targets for any platform):
+# - 2S server CPU, 112 cores, 2.0-3.9 GHz, 350 MB L3, 512 GB DDR5-4800, NVMe
+# Expected verdicts (l3_resident etc.) depend on the host's cache and memory
+# system and will differ across platforms; that difference is the measurement.
 
 # Expected breakdown patterns:
 # - Light: inference 90-98%, execution <10%
 # - Medium: inference 40-70%, execution 30-50%
 # - Heavy: execution 60-80%, inference 15-30%
 
-# Xeon EMR advantages to highlight in report:
-# - High IPC (>1.5) on CPU-bound tasks
-# - Large L3 cache reduces memory bottlenecks
-# - High memory bandwidth (DDR5-4800) for heavy workloads
-# - Turbo boost helps single-threaded compilation/hashing

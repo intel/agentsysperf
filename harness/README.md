@@ -1,6 +1,6 @@
 # AgentSysPerf Local Harness
 
-Characterize agentic workflow stages by hardware signature on local Xeon silicon.
+Characterize agentic workflow stages by hardware signature on local CPU hardware.
 
 ## What this does
 

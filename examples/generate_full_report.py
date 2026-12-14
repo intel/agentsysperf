@@ -21,7 +21,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.reporting.xeon_pptx import XeonPowerPointGenerator
+from agentsysperf_intel.reporting import XeonPowerPointGenerator  # pip install -e plugins/intel
 from src.storage.sqlite_store import SQLiteResultStore
 
 

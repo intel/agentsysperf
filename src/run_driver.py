@@ -13,12 +13,18 @@ function built on the unified storage path: RunContext(result_store=open()) +
 persist_run, one run_id across store/Prometheus/Langfuse, per-task timeout with
 error isolation, dual-write (JSON + store).
 
-Two benchmark families:
+Benchmarks resolve through the ``agentsysperf.benchmarks`` entry-point group,
+so any installed adapter plugin runs through the same loop, store and
+analyzers as the built-ins:
 - synthetic_cpu: no LLM, no network, no key — uses a noop invoker (CI-testable).
 - terminal-bench: loads tasks from Harbor, drives LiteLLM; optionally wrapped in
   a ReplayProxy (--record / --replay) so the costly/nondeterministic LLM calls
   are journalled once and served free thereafter, while hardware is still
   measured on the current silicon.
+- any other installed adapter (swe_bench, tau_bench, a third-party plugin):
+  constructed from its entry point with ``RunConfig.adapter_kwargs``; tasks
+  from its ``list_tasks``. An adapter declares ``uses_llm = False`` to get the
+  noop invoker.
 """
 from __future__ import annotations
 
@@ -89,6 +95,23 @@ class RunConfig:
     # concurrent run would otherwise store the same node-wide readings (perf -a,
     # /proc/stat) as its own task's. Excluded layers are reported, not dropped.
     exclude_node_scoped: bool = False
+    # Optimization profile the run is taken under. None = uncontrolled: the
+    # host's tuning state is recorded but nothing is claimed about it.
+    profile: Optional[str] = None
+    # Replay validity policy (see src.replay.proxy). abort fails a trial whose
+    # observation diverges from the recording; flag keeps going but the run is
+    # stamped invalid. Legacy fixtures without observations are refused unless
+    # allow_unverified_fixture, and such a run is stamped invalid too.
+    on_divergence: str = "abort"
+    divergence_threshold: float = 0.95
+    allow_unverified_fixture: bool = False
+    # How the agent waits for commands. AgentSysPerf's LiteLLM loop always
+    # executes to completion ("agent").
+    command_wait: str = "agent"
+
+
+class ProfileNotSatisfied(RuntimeError):
+    """The requested profile cannot be honoured or verified on this host."""
 
 
 @dataclass
@@ -101,6 +124,17 @@ class RunSummary:
     coverage: Optional["RunCoverage"] = None
     execution_failures: int = 0
     oracle_failures: int = 0
+    # Tasks with no verdict (oracle/harness did not run). Never counted as
+    # passed; reported so "3/10 passed" is not read as "7 failed".
+    unscored: int = 0
+    # False when something the run claims could not be verified (profile not
+    # engaged, replay diverged). The data is kept but stamped invalid.
+    valid: bool = True
+    invalid_reasons: List[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.invalid_reasons is None:
+            self.invalid_reasons = []
 
 
 @dataclass
@@ -259,6 +293,42 @@ def _resolve_run_id(cfg: RunConfig, stamp: int) -> str:
     return f"{cfg.benchmark.replace('/', '-')}_{stamp}"
 
 
+_BUILTIN_ALIASES = {
+    "terminal-bench": "terminal_bench",
+    "synthetic-cpu": "synthetic_cpu",
+}
+
+
+def _benchmark_key(name: str) -> str:
+    """Entry-point name for a ``--benchmark`` value (dashes or underscores)."""
+    return _BUILTIN_ALIASES.get(name, name.replace("-", "_"))
+
+
+def _benchmark_entry_points() -> dict:
+    """{entry-point name: EntryPoint} for installed benchmark adapters."""
+    from importlib.metadata import entry_points
+
+    from src.protocols import ENTRY_POINT_BENCHMARKS
+    return {ep.name: ep for ep in entry_points(group=ENTRY_POINT_BENCHMARKS)}
+
+
+def _load_benchmark_class(name: str):
+    """Load the adapter class registered for ``name``, or raise listing what is.
+
+    Unlike ``discover_benchmarks()`` this does not swallow import errors: the
+    user asked for THIS benchmark, so a broken plugin must say why.
+    """
+    eps = _benchmark_entry_points()
+    key = _benchmark_key(name)
+    if key not in eps:
+        installed = ", ".join(sorted(eps)) or "none"
+        raise ValueError(
+            f"benchmark {name!r} is not installed (installed: {installed}). "
+            f"Adapters register under the 'agentsysperf.benchmarks' entry-point group."
+        )
+    return eps[key].load()
+
+
 def _uses_llm(cfg: RunConfig) -> bool:
     """Whether this run drives a real model.
 
@@ -266,8 +336,16 @@ def _uses_llm(cfg: RunConfig) -> bool:
     metadata: ``RunConfig.model`` carries a default whether or not a model is
     ever called, so recording it unconditionally stamped every synthetic run
     with a model it never invoked — visible in `db ls` and every report.
+    Plugin adapters opt out with a class attribute ``uses_llm = False``.
     """
-    return cfg.benchmark != "synthetic_cpu"
+    key = _benchmark_key(cfg.benchmark)
+    if key == "synthetic_cpu":
+        return False
+    try:
+        cls = _load_benchmark_class(cfg.benchmark)
+    except Exception:
+        return True
+    return bool(getattr(cls, "uses_llm", True))
 
 
 def _build_invoker(cfg: RunConfig):
@@ -346,7 +424,140 @@ def _build_adapter_and_tasks(cfg: RunConfig):
             specs = [by_name[name] for name in requested]
         return adapter, specs
 
-    raise ValueError(f"benchmark {cfg.benchmark!r} not supported by `agentsysperf run` yet")
+    return _build_plugin_adapter_and_tasks(cfg)
+
+
+def _build_plugin_adapter_and_tasks(cfg: RunConfig):
+    """Any installed adapter: construct from its entry point, list its tasks.
+
+    ``adapter_kwargs`` go to the adapter's constructor. ``--tasks`` names must
+    all resolve: an adapter whose include filter silently drops a name would
+    otherwise run a smaller set than was asked for.
+    """
+    cls = _load_benchmark_class(cfg.benchmark)
+    adapter = cls(**dict(cfg.adapter_kwargs or {}))
+    limit = None if cfg.full else (cfg.num_tasks or 5)
+    specs = list(adapter.list_tasks(
+        include=list(cfg.tasks) if cfg.tasks else None,
+        limit=None if cfg.tasks else limit,
+    ))
+    if cfg.tasks:
+        def _matches(spec, name):
+            return spec.id == name or spec.id.split("/")[-1] == name.split("/")[-1]
+        missing = [n for n in cfg.tasks if not any(_matches(s, n) for s in specs)]
+        if missing:
+            raise ValueError(f"{cfg.benchmark} task(s) not found: {missing}")
+        specs = [s for s in specs if any(_matches(s, n) for n in cfg.tasks)]
+    if not specs:
+        raise ValueError(f"{cfg.benchmark}: adapter listed no tasks")
+    return adapter, specs
+
+
+def _prepare_profile(cfg: RunConfig):
+    """Resolve, check and arm the run's optimization profile.
+
+    Returns ``(profile, telemetry, metadata)``. Everything that can be checked
+    before any task runs is checked here and raises ProfileNotSatisfied:
+    the ISA prerequisite (apply()), the declared host settings, and that some
+    installed telemetry advertises every engagement counter. Counter
+    engagement itself is sampled during the run (_EngagementProbe).
+    """
+    from src.optimization_profiles.host_state import read_host_state
+
+    state = read_host_state()
+    if cfg.profile is None:
+        return None, None, {
+            "optimization_profile": None,
+            "tuning_control": {"mode": "uncontrolled", "host_state": state},
+        }
+
+    from src.optimization_profiles._base import UnsupportedProfileError
+    from src.protocols import (
+        discover_hardware_telemetry, discover_optimization_profiles,
+    )
+
+    profiles = discover_optimization_profiles()
+    prof = profiles.get(cfg.profile)
+    if prof is None:
+        raise ProfileNotSatisfied(
+            f"profile {cfg.profile!r} is not installed "
+            f"(installed: {', '.join(sorted(profiles)) or 'none'})"
+        )
+    try:
+        applied = prof.apply(sut_config={})
+    except UnsupportedProfileError as e:
+        raise ProfileNotSatisfied(str(e)) from e
+
+    failures = (prof.host_state_failures(state)
+                if hasattr(prof, "host_state_failures") else [])
+    if failures:
+        raise ProfileNotSatisfied(
+            f"host is not in the state profile {cfg.profile!r} declares; "
+            f"refusing to label this run with it:\n  - " + "\n  - ".join(failures)
+        )
+
+    spec = getattr(prof, "SPEC", None)
+    wanted = list(getattr(spec, "verify_counters", {}) or {})
+    telemetry = None
+    if wanted:
+        for tel in discover_hardware_telemetry().values():
+            if set(wanted) <= set(getattr(tel, "available_events", ()) or ()):
+                telemetry = tel
+                break
+        if telemetry is None:
+            raise ProfileNotSatisfied(
+                f"profile {cfg.profile!r} must prove engagement via "
+                f"{', '.join(wanted)}, and no installed HardwareTelemetryPlugin "
+                f"advertises all of them (`agentsysperf telemetry list`). "
+                f"An unverifiable profile is not applied (abort, don't degrade)."
+            )
+    return prof, telemetry, {
+        "optimization_profile": cfg.profile,
+        "tuning_control": {
+            "mode": "controlled",
+            "profile": cfg.profile,
+            "vendor": getattr(spec, "vendor", None),
+            "axes": applied.get("profile_axes"),
+            "host_state_expected": dict(getattr(spec, "host_state", {}) or {}),
+            "host_state": state,
+            "engagement_counters": wanted,
+        },
+    }
+
+
+class _EngagementProbe:
+    """Sample a profile's engagement counters once, while tasks are running.
+
+    Counters read after the workload has finished measure an idle host, so
+    the sample is taken on a side thread ``warmup_s`` into the first task.
+    """
+
+    def __init__(self, prof: Any, telemetry: Any, run_id: str, warmup_s: float = 5.0):
+        import threading
+
+        self.result: Optional[dict] = None
+        self._prof, self._tel, self._run_id = prof, telemetry, run_id
+        self._warmup_s = warmup_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_EngagementProbe":
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        if self._stop.wait(self._warmup_s):
+            return
+        try:
+            self.result = self._prof.verify_engaged(
+                telemetry=self._tel, run_id=self._run_id, warmup_done=True)
+        except Exception as e:  # noqa: BLE001 — recorded as not engaged
+            self.result = {"engaged": False, "failures": [f"verify_engaged raised: {e}"]}
+
+    def finish(self) -> Optional[dict]:
+        self._stop.set()
+        self._thread.join(timeout=60)
+        return self.result
 
 
 def _read_first_line(path: str) -> Optional[str]:
@@ -414,7 +625,10 @@ def _run_metadata(cfg: RunConfig, stamp: int) -> dict:
         from src.platform.detect import detect_platform
         p = detect_platform()
         sku = p.model_name
+        import platform as _platform
         platform_meta = {
+            "machine": _platform.machine(),
+            "vendor": p.vendor,
             "microarchitecture": p.microarchitecture,
             "uarch_source": p.uarch_source,
             "cpu_family": p.cpu_family,
@@ -470,6 +684,8 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
         store = SQLiteResultStore.open()
 
     run_id = _resolve_run_id(cfg, stamp)
+    # Before anything is built: an unsatisfiable profile must cost nothing.
+    profile, profile_telemetry, profile_meta = _prepare_profile(cfg)
     adapter, specs = _build_adapter_and_tasks(cfg)
     invoker = _build_invoker(cfg)
     measurements = discover_measurements()
@@ -486,8 +702,10 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
         measurements=registered,
         output_dir=out,
         result_store=store,
-        run_metadata={**_run_metadata(cfg, stamp), **scope_meta},
+        run_metadata={**_run_metadata(cfg, stamp), **scope_meta, **profile_meta},
     )
+    invalid_reasons: List[str] = []
+    unscored = 0
 
     # Optional replay/record proxy: point litellm at it via env (litellm reads
     # OPENAI_API_BASE/OPENAI_BASE_URL from the environment — no invoker change).
@@ -501,8 +719,7 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
     ex = cf.ThreadPoolExecutor(max_workers=1)
     _mode_label = {"record": "recording", "replay": "replaying", "off": "live"}.get(
         cfg.replay_mode, cfg.replay_mode)
-    _no_llm_benchmarks = {"synthetic_cpu", "synthetic-cpu"}
-    _uses_llm = cfg.benchmark not in _no_llm_benchmarks
+    _drives_llm = _uses_llm(cfg)
 
     # One-shot PMU contention check (subprocess.run is ~5ms). Only when this
     # run registered a node-wide layer, and only against real `perf` binaries:
@@ -538,7 +755,7 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
         f"mode={_mode_label})",
         flush=True,
     )
-    if _uses_llm:
+    if _drives_llm:
         _llm_target = (
             os.environ.get("OPENAI_API_BASE")
             or os.environ.get("OPENAI_BASE_URL")
@@ -572,6 +789,8 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
             if _needs_docker and len(specs) > 0:
                 print("  (each task: Docker build → agent turns → score; first task is slowest)",
                       flush=True)
+            probe = (_EngagementProbe(profile, profile_telemetry, run_id).start()
+                     if profile_telemetry is not None else None)
             with ctx:
                 for i, spec in enumerate(specs, 1):
                     short = spec.id.split("/")[-1]
@@ -613,6 +832,8 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
                         execution_failures += 1
                     elif (result.extra or {}).get("oracle_run") and not result.passed:
                         oracle_failures += 1
+                    if result is not None and (result.extra or {}).get("scored") is False:
+                        unscored += 1
                     measured = (result.extra or {}).get("measured_s") if result else None
                     elapsed = (result.extra or {}).get("elapsed_s") if result else None
                     task_results.append((
@@ -626,8 +847,22 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
                          # which reads as "the agent ran no commands" rather than
                          # "nobody wrote the value down". The counts were only
                          # recoverable by counting */turn_*_cmd spans.
-                         "num_commands": (result.extra or {}).get("num_commands") if result else None},
+                         "num_commands": (result.extra or {}).get("num_commands") if result else None,
+                         "scored": (result.extra or {}).get("scored") if result else None},
                     ))
+            if probe is not None:
+                engagement = probe.finish()
+                profile_meta["tuning_control"]["engagement"] = engagement
+                if not engagement or not engagement.get("engaged"):
+                    why = "; ".join((engagement or {}).get("failures") or
+                                    ["no engagement sample (run shorter than warmup)"])
+                    invalid_reasons.append(
+                        f"profile {cfg.profile!r} did not verify as engaged: {why}")
+            replay_meta: dict = {}
+            if proxy is not None and getattr(proxy, "mode", None) == "replay":
+                report = proxy.fetch_report()
+                replay_meta["replay_validity"] = report
+                invalid_reasons.extend(_replay_invalid_reasons(report))
             # ctx.stop() (on __exit__) already dual-wrote run+measurements+spans
             # via persist_run. Persist the task results + analyzer verdicts too
             # (the runner doesn't own those) in one transaction.
@@ -646,12 +881,15 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
             )
             store.persist_run(
                 run_id=run_id,
-                metadata={**_run_metadata(cfg, stamp), **scope_meta,
+                metadata={**_run_metadata(cfg, stamp), **scope_meta, **profile_meta,
+                          **replay_meta,
                           "end_time": int(time.time()),
                           "total_tasks": len(specs), "passed_tasks": passed,
                           "execution_failures": execution_failures,
                           "oracle_failures": oracle_failures,
-                          "status": "complete"},
+                          "unscored_tasks": unscored,
+                          "invalid_reasons": invalid_reasons or None,
+                          "status": "invalid" if invalid_reasons else "complete"},
                 task_results=task_results,
                 verdicts=analysis,
             )
@@ -666,7 +904,39 @@ def run_benchmark(cfg: RunConfig, *, store: Any = None, stamp: Optional[int] = N
     return RunSummary(run_id=run_id, total=len(specs), passed=passed,
                       records=len(ctx.records), db_path=str(getattr(store, "db_path", "?")),
                       coverage=coverage, execution_failures=execution_failures,
-                      oracle_failures=oracle_failures)
+                      oracle_failures=oracle_failures, unscored=unscored,
+                      valid=not invalid_reasons, invalid_reasons=invalid_reasons)
+
+
+def _replay_invalid_reasons(report: Optional[dict]) -> List[str]:
+    """Why a replayed run cannot be trusted, from the proxy's validity report."""
+    if report is None:
+        return ["replay validity report unavailable (proxy unreachable at end of run)"]
+    out = []
+    if report.get("diverged_trials"):
+        trials = report["trials"]
+        detail = ", ".join(
+            f"{k} (first at turn {trials[k]['first_diverged_turn']}, "
+            f"min similarity {trials[k]['min_similarity']})"
+            for k in report["diverged_trials"]
+        )
+        out.append(f"replay diverged from the recording in "
+                   f"{len(report['diverged_trials'])} trial(s): {detail}")
+    if report.get("unverified_trials"):
+        if report.get("flexible_trial"):
+            out.append(f"flexible replay (--replay-trial {report['flexible_trial']}) "
+                       f"serves one recording to other prompts; its turns are not "
+                       f"checked against the recording (unverified)")
+        else:
+            out.append(f"{len(report['unverified_trials'])} trial(s) replayed from a "
+                       f"fixture without observation fingerprints (unverified)")
+    if report.get("missed_trials"):
+        out.append(f"{len(report['missed_trials'])} trial(s) asked for turns the "
+                   f"fixture does not hold (fixture miss)")
+    if report.get("mode") == "replay" and not report.get("turns_served"):
+        out.append("replay served no recorded turns: no request reached the proxy "
+                   "or every request missed, so nothing was replayed")
+    return out
 
 
 def _maybe_proxy(cfg: RunConfig):
@@ -678,13 +948,21 @@ def _maybe_proxy(cfg: RunConfig):
     from src.replay import ReplayProxy
     if cfg.replay_mode == "replay":
         from src.replay import validate_fixture
-        ok, issues, _ = validate_fixture(cfg.fixture)
+        ok, issues, _ = validate_fixture(
+            cfg.fixture,
+            require_observations=not cfg.allow_unverified_fixture,
+            command_wait=cfg.command_wait,
+        )
         if not ok:
             raise ValueError(f"fixture failed validation: {issues}")
         return ReplayProxy(
             mode="replay",
             fixture=cfg.fixture,
             port=cfg.proxy_port or 4001,
+            on_divergence=cfg.on_divergence,
+            divergence_threshold=cfg.divergence_threshold,
+            allow_unverified_fixture=cfg.allow_unverified_fixture,
+            command_wait=cfg.command_wait,
         )
     # record: forward to the real LLM (cfg.upstream or $OPENAI_BASE_URL). The
     # proxy inherits OPENAI_API_KEY from this process env and re-signs the
@@ -698,7 +976,9 @@ def _maybe_proxy(cfg: RunConfig):
         mode="record", fixture=cfg.fixture, upstream=upstream,
         upstream_key=os.environ.get("OPENAI_API_KEY"),
         port=cfg.proxy_port or 4001,
+        command_wait=cfg.command_wait,
     )
 
 
-__all__ = ["RunConfig", "RunCoverage", "RunSummary", "run_benchmark"]
+__all__ = ["ProfileNotSatisfied", "RunConfig", "RunCoverage", "RunSummary",
+           "run_benchmark"]

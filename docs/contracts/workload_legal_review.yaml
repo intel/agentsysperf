@@ -104,7 +104,7 @@ workload:
 
       - name: llm_judge
         type: llm
-        model: claude-sonnet-4-5
+        model: <judge model>
         rubric: |
           Did the agent:
           1. Correctly identify risky clauses?

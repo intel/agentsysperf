@@ -381,7 +381,7 @@ streamlit run demo_app.py --server.port 7860 --server.address 0.0.0.0
 
 ### `run_profile_verify.py`: "not advertised by any installed HardwareTelemetryPlugin"
 
-**Cause:** Expected today. `examples/run_profile_verify.py` checks the five Xeon
+**Cause:** Expected today. `examples/run_profile_verify.py` checks the five Intel-plugin
 profiles, which declare derived metric names (`amx_active_cycle_ratio`,
 `hugepage_fault_ratio`, ...) that no shipped telemetry plugin advertises, so
 engagement verification fails rather than credit an unmeasured claim.

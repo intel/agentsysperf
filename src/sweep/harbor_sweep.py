@@ -6,7 +6,7 @@
 #
 #============================ end_copyright_notice =============================
 
-"""HarborSweep — run a concurrency-scaling sweep on EMR via Harbor.
+"""HarborSweep — run a concurrency-scaling sweep on a CPU host via Harbor.
 
 The MVP execution mechanism: each density cell runs N agents concurrently using
 Harbor's own ``-n`` (container-per-agent) path — the same way the colleague's
@@ -81,6 +81,15 @@ def _docker_bridge_gateway(default: str = "172.17.0.1") -> str:
     return default
 
 
+def _agent_arg(command_wait: str) -> str:
+    """Harbor ``-a`` value for the sweep's command-wait mode."""
+    if command_wait == "fixed":
+        return "terminus-2"
+    if command_wait == "completion":
+        return "src.agent_loops.terminus2_completion:Terminus2Completion"
+    raise ValueError(f"command_wait must be fixed|completion for Terminus-2, got {command_wait!r}")
+
+
 class HarborSweep:
     """Drive a density sweep over Harbor + TB2, persisting to a ResultStore."""
 
@@ -120,10 +129,20 @@ class HarborSweep:
         spec = self.spec
         sweep_id = sweep_id or f"sweep_{int(time.time())}"
 
+        # Fail before the proxy or EMON start, not inside the first cell.
+        _agent_arg(spec.command_wait)
+        if spec.on_divergence not in ("abort", "flag"):
+            raise ValueError(
+                f"on_divergence must be abort|flag, got {spec.on_divergence!r}")
+
         if spec.llm_mode == "replay":
             if spec.fixture is None:
                 raise ValueError("replay mode requires spec.fixture")
-            ok, issues, stats = validate_fixture(spec.fixture)
+            ok, issues, stats = validate_fixture(
+                spec.fixture,
+                require_observations=not spec.allow_unverified_fixture,
+                command_wait=spec.command_wait,
+            )
             if not ok:
                 raise ValueError(f"fixture failed validation: {issues}")
             logger.info("Fixture OK: %d trials / %d entries", stats.n_trials, stats.n_entries)
@@ -246,8 +265,12 @@ class HarborSweep:
         # also reachable via the bridge gateway should a future agent run
         # containerized). The corp-proxy hijack of this local call is handled in
         # _harbor_run via NO_PROXY=* (httpx honors the wildcard).
+        replay_report = None
         with ReplayProxy(
             mode=spec.llm_mode, fixture=spec.fixture, port=spec.proxy_port,
+            on_divergence=spec.on_divergence,
+            allow_unverified_fixture=spec.allow_unverified_fixture,
+            command_wait=spec.command_wait,
             host="0.0.0.0", advertise_host="127.0.0.1",  # nosec B104
         ) as proxy, ctx:
             span_id = f"{run_id}::cell"
@@ -255,6 +278,8 @@ class HarborSweep:
                 t0 = time.time()
                 harbor_rc = self._harbor_run(jobs_dir, concurrency, proxy.env)
                 elapsed = time.time() - t0
+            if spec.llm_mode == "replay":
+                replay_report = proxy.fetch_report()
 
         # Stop EMON collection and pull the post-processed metrics-CSV path from
         # the plugin's own record (the plugin owns collection + post-processing).
@@ -311,7 +336,19 @@ class HarborSweep:
             "mem_avail_mb_min": tele.get("mem_avail_mb_min"),
             "iowait_pct_avg": tele.get("iowait_pct_avg"),
             "emon_csv": str(emon_csv_path) if emon_csv_path else None,
+            "command_wait": spec.command_wait,
         }
+        if spec.llm_mode == "replay":
+            # A cell whose trials diverged from the recording measured a
+            # different workload; keep the numbers but never present them as
+            # comparable.
+            from src.run_driver import _replay_invalid_reasons
+            reasons = _replay_invalid_reasons(replay_report)
+            point["replay_valid"] = not reasons
+            point["replay_invalid_reasons"] = reasons or None
+            point["scripted_wait_s_total"] = (replay_report or {}).get("scripted_wait_s_total")
+            if reasons:
+                logger.error("cell d%g_r%d is INVALID: %s", density, replicate, "; ".join(reasons))
         # Per-task rows carry their own latency for the per-task sweep curve.
         task_curve_rows = [
             {"task": t["task"], "p95_trial_latency_s": t.get("duration_s", 0.0),
@@ -336,11 +373,11 @@ class HarborSweep:
                 f"-i {shlex.quote('terminal-bench/' + t.split('/')[-1])}" for t in spec.tasks
             )
         # --force-build: build task images locally instead of pulling prebuilt
-        # ones from a registry. EMR has no direct Docker Hub egress (pulls time
+        # ones from a registry. Some lab CPU hosts have no direct Docker Hub egress (pulls time
         # out), so this is required — same fix as the terminal_bench adapter's
         # force_build=True (harbor_environment.py).
         cmd = (
-            f"harbor run {dataset_arg} -a terminus-2 "
+            f"harbor run {dataset_arg} -a {_agent_arg(spec.command_wait)} "
             f'-m "openai/agentsysperf-proxy" --force-build '
             f"-n {concurrency} -k {spec.attempts} {include} -o {shlex.quote(str(jobs_dir))} "
             f'--ae "OPENAI_API_BASE={api_base}" '

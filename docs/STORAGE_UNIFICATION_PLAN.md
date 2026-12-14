@@ -157,7 +157,7 @@ records    = data.phase_records(slug)
 - **Delete:** `tb2_db_to_records.py` (split-brain artifact), `analyze_existing_deck.py`, `add_breakdown_slide.py`.
 - **Move out of core:** pitch-deck builders (`build_pitch_deck.py`, `build_intel_deck.py`,
   `build_visual_pitch_deck.py`) → `decks/` or a sibling repo. Result-driven `report` stays.
-- **Keep as examples:** `run_synthetic_l1_l3.py` (CLAUDE.md test), one canonical per-benchmark runner.
+- **Keep as examples:** `run_synthetic_l1_l3.py` (synthetic L1/L3 smoke test), one canonical per-benchmark runner.
 
 ---
 

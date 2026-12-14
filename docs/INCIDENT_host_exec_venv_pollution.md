@@ -1,6 +1,6 @@
 # INCIDENT: agent commands ran on the HOST, polluting the repo venv
 
-**Date:** 2026-06-03 · **Run:** `mteb_emr` (mteb-retrieve on EMR) · **Severity:** high
+**Date:** 2026-06-03 · **Run:** `mteb_emr` (mteb-retrieve on the reference host) · **Severity:** high
 
 ## What happened
 A real TB2 run of `mteb-retrieve` built and started a Harbor container and

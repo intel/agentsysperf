@@ -13,6 +13,6 @@ involve file manipulation, system administration, coding, and debugging
 in a Linux shell environment.
 """
 
-from src.benchmarks.terminal_bench.adapter import TerminalBenchAdapter
+from src.benchmarks.terminal_bench.adapter import HostExecutionRefused, TerminalBenchAdapter
 
-__all__ = ["TerminalBenchAdapter"]
+__all__ = ["HostExecutionRefused", "TerminalBenchAdapter"]

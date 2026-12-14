@@ -236,7 +236,7 @@ def _post_process(dat: Path, cfilter: str) -> None:
         return
     # The metric CSVs are what we consume; pyEDP writes them before the
     # optional chart step, which can fail on a metric the platform never
-    # collected (e.g. "metric_core c6 residency %" on Clearwater Forest).
+    # collected (e.g. "metric_core c6 residency %" on some E-core parts).
     # Treat the CSVs as the success criterion but never swallow the reason:
     # a silent "FAIL 0s" cost a debugging cycle here.
     ok = any((dat.parent / f"emon_filtered.csv_{_view}_view_details.csv").exists()

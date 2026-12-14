@@ -24,7 +24,7 @@ AgentSysPerf must answer two different questions about the same benchmark:
    provisioning? This needs sub-task spans (`admit`/`reason`/`act`/`commit`) and
    per-span L1/L3 records.
 2. **Density / throughput / knee across many agents.** How many concurrent
-   agents does this Xeon sustain before per-agent throughput falls?
+   agents does this CPU sustain before per-agent throughput falls?
 
 These have incompatible measurement requirements, which is the crux.
 
@@ -65,8 +65,8 @@ of rationale anywhere in the repo:
 Two supporting reasons:
 
 - **Continuity with prior work.** "the same way the colleague's AWS study ran"
-  (`harbor_sweep.py:4-5`). `harness/results/density_test/` on Xeon 6787P used
-  `-a terminus-2`; keeping it makes GNR↔CWF curves comparable.
+  (`harbor_sweep.py:4-5`). `harness/results/density_test/` on the 2S x 86-core reference host used
+  `-a terminus-2`; keeping it makes curves across hosts comparable.
 - **Deliberately coarser.** "Per-span hardware detail for in-container agents is
   out of scope here... this runner deliberately works at cell granularity, which
   is the right level for density/throughput/knee."
@@ -94,7 +94,7 @@ Two supporting reasons:
   depends on is absent.
 - Commit `a0c6d549` flagged the confound on day one and it was never addressed:
   "this fingerprint is local Python+shell with the LLM as a network blocking
-  wait; **swap to local vLLM for representative on-Xeon workload
+  wait; **swap to local vLLM for representative on-CPU workload
   measurement**." Measured 2026-07-31: `reason` is 48.8 % of wall time and is
   remote AWS Bedrock. A sweep on this path measures Bedrock's queue.
 
@@ -108,7 +108,7 @@ concurrency level*, which is the precondition for a valid scaling measurement.
 Deterministic, no LLM, no network, $0. Verified on this host: reward 1.0,
 123.7 s/trial, of which `agent_execution` is 68.9 s (55.7 %) of real local CPU.
 
-**Explicit cost:** it breaks continuity with the GNR terminus-2 curve. Oracle
+**Explicit cost:** it breaks continuity with the reference-host terminus-2 curve. Oracle
 numbers are a *harness-and-silicon* measurement; terminus-2 numbers are an
 *agent-and-silicon* measurement. Do not plot them on one axis. `REPLAY=1`
 restores the terminus-2 path when comparability matters more than determinism.
@@ -118,10 +118,10 @@ restores the terminus-2 path when comparability matters more than determinism.
 | Path | Agent | Granularity | Comparable to |
 |---|---|---|---|
 | `agentsysperf run` | LiteLLM (ours) | per-span, 4 phases | itself only |
-| `harbor_sweep.py` | terminus-2 | per-cell | GNR `density_test` |
-| `run_density_test.sh` (GNR) | terminus-2 | per-cell | `harbor_sweep.py` |
-| `run_density_test_cwf.sh` | oracle (or terminus-2 via `REPLAY=1`) | per-cell | itself; GNR only under `REPLAY=1` |
-| `agentic-benchmark-4/scripts/` (external) | terminus-2 | own tree | GNR, informally |
+| `harbor_sweep.py` | terminus-2 | per-cell | reference-host `density_test` |
+| `run_density_test.sh` (reference host) | terminus-2 | per-cell | `harbor_sweep.py` |
+| `run_density_test_cwf.sh` | oracle (or terminus-2 via `REPLAY=1`) | per-cell | itself; reference host only under `REPLAY=1` |
+| `agentic-benchmark-4/scripts/` (external) | terminus-2 | own tree | reference host, informally |
 
 ## Rule going forward
 

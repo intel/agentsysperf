@@ -60,7 +60,7 @@ sample/count-lines
 **Diagnosis:** Blocked on OpenAI API network latency  
 **CPU classification:** `io_bound` (low CPU utilization, high IPC)  
 **Optimization:**
-- Faster model (gpt-3.5-turbo, claude-haiku)
+- Faster, smaller model
 - Local model deployment (vLLM, TGI)
 - Request batching if multiple calls
 - Async I/O for parallel requests
@@ -139,7 +139,7 @@ poetry run agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_tb2
 
 **Expected results (gpt-4o-mini hosted):**
 - Inference: 95-99% (network latency to OpenAI)
-- Execution: 0.5-2% (shell commands fast on modern Xeon)
+- Execution: 0.5-2% (shell commands fast on modern server CPUs)
 - Orchestration: 0.5-3% (LiteLLM + ReACT parser)
 
 **CPU classification:** All tasks `io_bound` (low CPU utilization during inference wait)

@@ -6,9 +6,9 @@
 #
 #============================ end_copyright_notice =============================
 
-"""Run a concurrency-scaling sweep on EMR (TB2 + Terminus-2, deterministic replay).
+"""Run a concurrency-scaling sweep on the host CPU (TB2 + Terminus-2, deterministic replay).
 
-Finds the saturation knee — how many agents per vCPU the Xeon sustains before
+Finds the saturation knee — how many agents per vCPU the CPU sustains before
 throughput floors — and classifies the bottleneck (CPU / scheduler / memory /
 I/O). Results persist to SQLite (sweeps + sweep_points + a scaling verdict) and
 render in the live dashboard's Scaling tab.

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -33,6 +34,12 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from src.exporters import GrafanaDashboardGenerator, PrometheusExporter
+
+
+def _sku_label() -> str:
+    """SKU label from the detected CPU, never a hard-coded model."""
+    from src.platform.detect import detect_platform
+    return re.sub(r"[^A-Za-z0-9.+-]+", "-", detect_platform().model_name).strip("-") or "unknown"
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -71,7 +78,7 @@ def push_from_store(run_id: str, pushgateway: str, dsn: str | None) -> int:
     exporter = PrometheusExporter(
         mode="push",
         pushgateway_url=pushgateway,
-        extra_labels={"sku": "Xeon-EMR-8592+"},
+        extra_labels={"sku": _sku_label()},
     )
     exporter.export_run_from_store(store, run_id)
     store.close()
@@ -91,7 +98,7 @@ def push(records_path: Path, run_id: str, pushgateway: str) -> int:
     exporter = PrometheusExporter(
         mode="push",
         pushgateway_url=pushgateway,
-        extra_labels={"sku": "Xeon-EMR-8592+"},
+        extra_labels={"sku": _sku_label()},
     )
     exporter.export_from_file(records_path, run_id=run_id)
 

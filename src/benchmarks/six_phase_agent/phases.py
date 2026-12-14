@@ -40,7 +40,7 @@ Design intent per phase (what the CPU actually does):
               up. Real (prod): same Router pointed at a live backend.
 - context   : parse/validate a tool-output blob + real HF tokenization +
               a prefill-shaped matmul — the most memory-BW-bound phase,
-              the chiplet-tax probe. Real: same + DSA/IAA offload on GNR.
+              the chiplet-tax probe. Real: same + accelerator offload (e.g. DSA/IAA) where the CPU has it.
 - commit    : serialize state to json + a sqlite write — I/O + light CPU.
               Real: + git commit of the patch.
 

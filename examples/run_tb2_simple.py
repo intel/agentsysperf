@@ -28,6 +28,7 @@ from src.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_r
 from src.protocols import discover_measurements, discover_analyzers
 from src.runner import RunContext, track_span
 from src.storage.sqlite_store import SQLiteResultStore
+from src.platform.detect import detect_platform
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -86,7 +87,7 @@ def main() -> int:
         run_id=run_id,
         metadata={
             "start_time": int(time.time()),
-            "hardware_sku": "Intel Xeon Platinum 8592+",
+            "hardware_sku": detect_platform().model_name,
             "model": args.model,
         }
     )

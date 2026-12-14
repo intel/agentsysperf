@@ -48,7 +48,7 @@ from src.benchmarks.terminal_bench.environment import (
     EnvironmentBackend,
     SyncEnvironmentWrapper,
 )
-from src.replay.fixture import FIXTURE_MISS_MARKER
+from src.replay.fixture import FATAL_REPLAY_MARKERS
 from src.runner import RunContext, track_span
 
 logger = logging.getLogger(__name__)
@@ -200,7 +200,7 @@ class LiteLLMTerminalAgentLoop:
     ----------
     model:
         LiteLLM model identifier (e.g. ``"gpt-4o-mini"``,
-        ``"openai/gpt-4o-mini"``, ``"anthropic/claude-haiku-4-5"``).
+        ``"openai/gpt-4o-mini"``, ``"bedrock/<model id>"``).
     env:
         Environment backend the agent operates in.
     max_turns:
@@ -262,13 +262,13 @@ class LiteLLMTerminalAgentLoop:
                 result.total_prompt_tokens += record.prompt_tokens
                 result.total_completion_tokens += record.completion_tokens
 
-                # A replay fixture miss is permanent — the fixture cannot gain
+                # A replay fixture miss or divergence is permanent — the fixture cannot gain
                 # the missing turn while the run is in flight. Continuing just
                 # replays the same failure for every remaining turn (observed:
                 # turns 0..199 on one miss), which buries the real cause and
                 # wastes the run. Abort the trial and surface the trial_key,
                 # which is the only thing that identifies the missing entry.
-                if record.error and FIXTURE_MISS_MARKER in record.error:
+                if record.error and any(m in record.error for m in FATAL_REPLAY_MARKERS):
                     result.error = record.error
                     logger.error(
                         "Aborting %s at turn %d: %s", task_id, turn_idx, record.error

@@ -18,8 +18,15 @@ Follows the upstream mini-swe-agent runner pattern:
   - Records per-step LLM inference + tool execution latencies
   - Captures git diff patches as submissions
 
-When mini-swe-agent/datasets are unavailable, falls back to sample tasks
-for testing the adapter protocol.
+Scoring is the SWE-bench test harness, not "a patch exists": each submitted
+patch is applied in the instance's evaluation image and FAIL_TO_PASS /
+PASS_TO_PASS are run (``swebench.harness.run_evaluation``). A task passes
+only when the harness reports it resolved. If the harness is unavailable or
+fails, the task is UNSCORED (``passed=False``, ``extra["scored"]=False``).
+
+There are no silent fallbacks: a missing mini-swe-agent or an unloadable
+dataset raises. The two built-in sample instances exist for protocol tests
+and are used only with ``use_sample_instances=True``; they are never scored.
 
 Reference: https://github.com/princeton-nlp/SWE-bench
 """
@@ -222,12 +229,22 @@ def _try_import_datasets():
 
 
 def _get_docker_image_name(instance: dict) -> str:
-    """Get Docker image name for a SWE-bench instance."""
+    """Get Docker image name for a SWE-bench instance.
+
+    The architecture tag follows the host (SWE-bench names images
+    ``sweb.eval.<arch>.<id>`` with arch ``x86_64`` or ``arm64``). Only x86_64
+    images are published on Docker Hub; on an Arm host the arm64 images must
+    be built locally with the SWE-bench harness first, and a missing image
+    fails the instance rather than pulling an emulated x86 one.
+    """
+    import platform as _platform
+
     image_name = instance.get("image_name")
     if image_name is None:
         iid = instance["instance_id"]
         id_docker = iid.replace("__", "_1776_")
-        image_name = f"docker.io/swebench/sweb.eval.x86_64.{id_docker}:latest".lower()
+        arch = "arm64" if _platform.machine().lower() in ("aarch64", "arm64") else "x86_64"
+        image_name = f"docker.io/swebench/sweb.eval.{arch}.{id_docker}:latest".lower()
     return image_name
 
 
@@ -285,6 +302,9 @@ class SWEBenchAdapter:
         filter_spec: str = "",
         shuffle: bool = False,
         resume: bool = False,
+        evaluate: bool = True,
+        use_sample_instances: bool = False,
+        evaluator: Optional[Any] = None,
     ) -> None:
         self._subset = subset
         self._split = split
@@ -302,6 +322,11 @@ class SWEBenchAdapter:
         self._shuffle = shuffle
         self._resume = resume
 
+        self._evaluate = evaluate
+        self._use_samples = use_sample_instances
+        # (instance, patch, run_id) -> {"resolved": bool} | raises. Injectable
+        # for tests; defaults to the SWE-bench harness CLI.
+        self._evaluator = evaluator or _swebench_harness_evaluate
         self._mswa_available = _try_import_minisweagent()
         self._datasets_available = _try_import_datasets()
         self._recorder = LatencyRecorder()
@@ -367,7 +392,14 @@ class SWEBenchAdapter:
         logger.info(f"Running SWE-Bench instance {instance_id}")
 
         if not self._mswa_available:
-            return self._run_task_fallback(task, agent_invoker=agent_invoker)
+            # Previously this ran a one-shot "fallback" through agent_invoker
+            # and counted any >10-char reply as a pass. That is a different
+            # benchmark wearing this one's name.
+            raise RuntimeError(
+                "mini-swe-agent is not importable; SWE-bench cannot run. "
+                f"Install it or set AGENTSYSPERF_MINI_SWE_AGENT_SRC (looked in "
+                f"{MINI_SWE_AGENT_SRC})."
+            )
 
         try:
             return self._run_mswa_instance(task)
@@ -391,43 +423,59 @@ class SWEBenchAdapter:
     # ─── Internal: mini-swe-agent integration ───────────────────────
 
     def _load_instances(self) -> list[dict]:
-        """Load instances from HuggingFace or return samples."""
+        """Load instances from HuggingFace (samples only when explicitly requested)."""
         if self._instances_cache is not None:
             return self._instances_cache
 
-        if self._datasets_available:
-            try:
-                from datasets import load_dataset
-                import re
-                import random
+        if self._use_samples:
+            logger.warning(
+                "SWE-bench: using %d built-in SAMPLE instances (protocol test "
+                "only; they have no real base commit and cannot be scored)",
+                len(self._generate_sample_instances()),
+            )
+            self._instances_cache = self._generate_sample_instances()
+            return self._instances_cache
 
-                dataset_path = DATASET_MAPPING.get(self._subset, self._subset)
-                logger.info(
-                    f"Loading dataset {dataset_path} split={self._split} "
-                    f"revision={DATASET_REVISION}"
-                )
-                instances = list(load_dataset(
-                    dataset_path, split=self._split, revision=DATASET_REVISION
-                ))
+        if not self._datasets_available:
+            raise RuntimeError(
+                "SWE-bench needs the HuggingFace `datasets` package to load "
+                "instances (pip install datasets). Pass "
+                "use_sample_instances=True only for protocol tests."
+            )
+        try:
+            from datasets import load_dataset
+            import re
+            import random
 
-                if self._shuffle:
-                    instances = sorted(instances, key=lambda x: x["instance_id"])
-                    random.seed(42)
-                    random.shuffle(instances)
-                if self._filter_spec:
-                    instances = [i for i in instances if re.match(self._filter_spec, i["instance_id"])]
-                if self._slice_spec:
-                    parts = [int(x) if x else None for x in self._slice_spec.split(":")]
-                    instances = instances[slice(*parts)]
+            dataset_path = DATASET_MAPPING.get(self._subset, self._subset)
+            logger.info(
+                f"Loading dataset {dataset_path} split={self._split} "
+                f"revision={DATASET_REVISION}"
+            )
+            instances = list(load_dataset(
+                dataset_path, split=self._split, revision=DATASET_REVISION
+            ))
 
-                self._instances_cache = instances
-                logger.info(f"Loaded {len(instances)} SWE-bench instances")
-                return self._instances_cache
-            except Exception as e:
-                logger.warning(f"Could not load SWE-bench dataset: {e}")
+            if self._shuffle:
+                instances = sorted(instances, key=lambda x: x["instance_id"])
+                random.seed(42)
+                random.shuffle(instances)
+            if self._filter_spec:
+                instances = [i for i in instances if re.match(self._filter_spec, i["instance_id"])]
+            if self._slice_spec:
+                parts = [int(x) if x else None for x in self._slice_spec.split(":")]
+                instances = instances[slice(*parts)]
 
-        self._instances_cache = self._generate_sample_instances()
-        return self._instances_cache
+            self._instances_cache = instances
+            logger.info(f"Loaded {len(instances)} SWE-bench instances")
+            return self._instances_cache
+        except Exception as e:
+            # Never substitute sample instances for a dataset that failed
+            # to load: the run would complete against fake tasks.
+            raise RuntimeError(
+                f"Could not load SWE-bench dataset {self._subset!r} "
+                f"split={self._split!r}: {e}"
+            ) from e
 
     def _run_mswa_instance(self, task: TaskSpec) -> TaskResult:
         """Run a single instance through mini-swe-agent."""
@@ -608,8 +656,8 @@ class SWEBenchAdapter:
                 pass
 
         latency_data = self._recorder.get_instance(instance_id)
-        passed = exit_status in (None, "ok", "submitted")
-        has_patch = bool(submission and len(submission) > 10)
+        agent_ok = exit_status in (None, "ok", "submitted")
+        has_patch = bool(submission and submission.strip())
 
         extra: dict[str, Any] = {
             "exit_status": exit_status,
@@ -625,19 +673,66 @@ class SWEBenchAdapter:
                 "tool_latency_stats": _stats(latency_data.get("tool_latencies_s", [])),
             })
 
-        reward = 0.0
-        if has_patch:
-            reward = 0.5
-        if passed and has_patch:
-            reward = 1.0
-
-        return TaskResult(
-            task_id=task.id,
-            passed=passed and has_patch,
-            reward=reward,
-            error=None if passed else exit_status,
+        return self._score_submission(
+            task, submission if has_patch else "",
+            agent_error=None if agent_ok else exit_status,
             extra=extra,
         )
+
+    def _score_submission(
+        self,
+        task: TaskSpec,
+        patch: str,
+        *,
+        agent_error: Optional[str],
+        extra: dict,
+    ) -> TaskResult:
+        """Score a patch with the SWE-bench test harness.
+
+        ``passed`` is True only when the harness ran the instance's tests and
+        reported it resolved. Everything else is either a real fail (harness
+        ran, not resolved; or no patch) or UNSCORED (harness not run).
+        """
+        extra = dict(extra)
+        instance_id = task.extra["instance_id"]
+        extra["scored"] = False
+        if self._use_samples:
+            extra["unscored_reason"] = "sample instance (not a real SWE-bench task)"
+            return TaskResult(task_id=task.id, passed=False, reward=0.0,
+                              error=agent_error, extra=extra)
+        if not patch:
+            # Nothing to test: a definite fail, and the harness agrees.
+            extra["scored"] = True
+            extra["resolved"] = False
+            return TaskResult(task_id=task.id, passed=False, reward=0.0,
+                              error=agent_error, extra=extra)
+        if not self._evaluate:
+            extra["unscored_reason"] = "evaluation disabled (evaluate=False)"
+            return TaskResult(task_id=task.id, passed=False, reward=0.0,
+                              error=agent_error, extra=extra)
+        instance = {
+            "instance_id": instance_id,
+            "dataset_name": DATASET_MAPPING.get(self._subset, self._subset),
+            "split": self._split,
+            "model_name": self._model_name,
+        }
+        try:
+            verdict = self._evaluator(instance, patch, self._output_dir)
+        except Exception as e:  # noqa: BLE001 — recorded, never counted as pass
+            logger.error("SWE-bench evaluation failed for %s: %s", instance_id, e)
+            extra["unscored_reason"] = f"evaluation failed: {type(e).__name__}: {e}"
+            return TaskResult(task_id=task.id, passed=False, reward=0.0,
+                              error=agent_error or extra["unscored_reason"],
+                              extra=extra)
+        resolved = bool(verdict.get("resolved"))
+        extra["scored"] = True
+        extra["resolved"] = resolved
+        for k in ("tests_status", "report_path"):
+            if k in verdict:
+                extra[k] = verdict[k]
+        return TaskResult(task_id=task.id, passed=resolved,
+                          reward=1.0 if resolved else 0.0,
+                          error=agent_error, extra=extra)
 
     def _build_default_config(self) -> dict:
         """Build a default config when no YAML file is available."""
@@ -667,45 +762,7 @@ class SWEBenchAdapter:
             },
         }
 
-    # ─── Fallback: sample tasks when dependencies unavailable ───────
-
-    def _run_task_fallback(
-        self, task: TaskSpec, *, agent_invoker: AgentInvoker
-    ) -> TaskResult:
-        """Run task using AgentInvoker when mini-swe-agent is not installed."""
-        logger.warning("mini-swe-agent not available; running in fallback mode via agent_invoker")
-
-        t0 = time.time()
-        try:
-            response = agent_invoker.invoke(
-                instruction=task.instruction,
-                environment={"repo": task.extra.get("repo", "")},
-                metadata={"task_type": "code_fix", "repo": task.extra.get("repo", "")},
-                session_hint=task.id,
-            )
-
-            patch = ""
-            if isinstance(response, str):
-                patch = response
-            elif isinstance(response, dict):
-                patch = response.get("patch", response.get("submission", ""))
-
-            wall_time = time.time() - t0
-            has_patch = bool(patch and len(patch) > 10)
-
-            return TaskResult(
-                task_id=task.id,
-                passed=has_patch,
-                reward=0.5 if has_patch else 0.0,
-                extra={"wall_time_s": wall_time, "mode": "fallback", "has_patch": has_patch},
-            )
-        except Exception as e:
-            return TaskResult(
-                task_id=task.id,
-                passed=False,
-                reward=0.0,
-                error=str(e),
-            )
+    # ─── Sample instances (protocol tests only) ──────────────────────
 
     def _generate_sample_instances(self) -> list[dict]:
         """Sample instances for protocol testing."""
@@ -743,6 +800,64 @@ class SWEBenchAdapter:
                 "FAIL_TO_PASS": ["sklearn/tests/test_voting.py::test_set_params_drop"],
             },
         ]
+
+
+def _swebench_harness_evaluate(instance: dict, patch: str, output_dir: Path) -> dict:
+    """Run the official SWE-bench harness on one prediction.
+
+    Shells out to ``python -m swebench.harness.run_evaluation`` (the stable
+    interface across swebench 2.x/3.x/4.x) and reads the per-instance
+    ``report.json`` it writes. Raises if the harness is missing, fails, or
+    writes no report — the caller records that as UNSCORED, never as a pass.
+    """
+    import subprocess
+    import uuid
+
+    try:
+        import swebench  # noqa: F401
+    except ImportError as e:
+        raise RuntimeError(
+            "the SWE-bench harness is not installed (pip install swebench); "
+            "patches cannot be tested"
+        ) from e
+
+    instance_id = instance["instance_id"]
+    model = instance["model_name"]
+    run_id = f"asp-{uuid.uuid4().hex[:10]}"
+    work = Path(output_dir) / "eval" / run_id
+    work.mkdir(parents=True, exist_ok=True)
+    preds = work / "preds.jsonl"
+    preds.write_text(json.dumps({
+        "instance_id": instance_id,
+        "model_name_or_path": model,
+        "model_patch": patch,
+    }) + "\n")
+    cmd = [
+        sys.executable, "-m", "swebench.harness.run_evaluation",
+        "--dataset_name", instance["dataset_name"],
+        "--split", instance["split"],
+        "--predictions_path", str(preds),
+        "--instance_ids", instance_id,
+        "--run_id", run_id,
+        "--max_workers", "1",
+    ]
+    proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True,
+                          timeout=3600)
+    report = (work / "logs" / "run_evaluation" / run_id
+              / model.replace("/", "__") / instance_id / "report.json")
+    if not report.exists():
+        raise RuntimeError(
+            f"harness exited {proc.returncode} and wrote no report for "
+            f"{instance_id}; stderr tail: {proc.stderr[-500:]}"
+        )
+    data = json.loads(report.read_text()).get(instance_id, {})
+    if "resolved" not in data:
+        raise RuntimeError(f"harness report for {instance_id} has no 'resolved' field")
+    return {
+        "resolved": bool(data["resolved"]),
+        "tests_status": data.get("tests_status"),
+        "report_path": str(report),
+    }
 
 
 def _make_timed_model_class(base_cls: type, recorder: LatencyRecorder, instance_id: str):

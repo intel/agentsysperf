@@ -2,9 +2,9 @@
 
 ## Goal
 
-Measure how per-agent performance degrades as we pack more concurrent agentic workloads onto the same Granite Rapids Xeon socket, with EMON capturing the system-wide contention picture at each density level.
+Measure how per-agent performance degrades as we pack more concurrent agentic workloads onto the same CPU socket, with EMON capturing the system-wide contention picture at each density level.
 
-## Hardware
+## Hardware (reference host for the published data)
 
 - **CPU**: Intel Xeon Granite Rapids (model 173), Redwood Cove cores
 - **Cores**: 96 physical / 192 threads, single socket

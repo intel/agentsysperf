@@ -84,7 +84,7 @@ class CacheAnalyzer:
                 confidence = 0.80
                 recommendations = [
                     "Working set partially spills to DRAM",
-                    "Consider Xeon SKU with larger L3 if scaling core count",
+                    "Consider a SKU with more last-level cache per core if scaling core count",
                     f"Estimated working set: ~{int(working_set_mb)}MB" if working_set_mb else "Profile with VTune to estimate working set size",
                 ]
             else:

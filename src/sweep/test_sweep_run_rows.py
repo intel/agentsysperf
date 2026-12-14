@@ -75,3 +75,16 @@ def test_sweep_hardware_sku_not_literal(tmp_path):
     # must come from detect_platform(), never the old '8592+' literal
     assert sku and "8592+ (Emerald Rapids)" not in (sku or ""), \
         f"hardware_sku looks like a hardcoded literal: {sku!r}"
+
+
+@pytest.mark.parametrize("field,value", [("command_wait", "complete"),
+                                         ("command_wait", "agent"),
+                                         ("on_divergence", "ignore")])
+def test_bad_replay_options_fail_before_any_cell_starts(tmp_path, field, value):
+    """A typo must fail at the top of run(), not after the proxy/EMON start."""
+    spec = SweepSpec(output_dir=tmp_path, densities=[1.0], tasks=["t"],
+                     llm_mode="off", **{field: value})
+    store = SQLiteResultStore(tmp_path)
+    with pytest.raises(ValueError):
+        HarborSweep(spec, store=store).run(dry_run=True)
+    assert not list(tmp_path.glob("**/cell*"))

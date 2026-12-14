@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentsysperf-intel"
+version = "0.1.0"
+description = "AgentSysPerf plugin: Intel-only measurements (PerfSpect TMA), AMX/oneDNN/OpenVINO optimization profiles and the Intel-branded PowerPoint report."
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+dependencies = [
+    "agentsysperf>=1.0.1",
+    # xeon_pptx report
+    "python-pptx>=1.0.0",
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "pandas>=2.0.0",
+]
+
+# Same entry-point names the core used to register, so existing commands
+# (`--profile amx_only`, `report --format pptx`, AGENTSYSPERF_PMU_OWNER=perfspect)
+# keep working once this plugin is installed.
+[project.entry-points."agentsysperf.measurements"]
+perfspect = "agentsysperf_intel.measurements.perfspect:PerfSpectMeasurement"
+
+[project.entry-points."agentsysperf.optimization_profiles"]
+amx_only = "agentsysperf_intel.profiles:AMXOnlyProfile"
+amx_onednn = "agentsysperf_intel.profiles:AMXoneDNNProfile"
+amx_numa_hugepages = "agentsysperf_intel.profiles:AMXNumaHugepagesProfile"
+full_xeon = "agentsysperf_intel.profiles:FullXeonProfile"
+openvino_xeon = "agentsysperf_intel.profiles:OpenVINOXeonProfile"
+
+[project.entry-points."agentsysperf.report_generators"]
+xeon_pptx = "agentsysperf_intel.reporting:XeonPowerPointGenerator"
+
+[tool.setuptools.packages.find]
+include = ["agentsysperf_intel*"]

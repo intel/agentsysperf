@@ -96,7 +96,9 @@ def load_platform():
         "dram_bw_source": p.dram_bw_source,
         "has_amx": p.has_amx,
         "has_avx512": p.has_avx512,
+        "has_sve": p.has_sve,
         "vendor": p.vendor,
+        "uarch_source": p.uarch_source,
     }
 
 
@@ -119,6 +121,18 @@ def load_preflight():
 # fallback) instead of a hardcoded path. The transform logic below is
 # unchanged — only the SOURCE of `raw` moved. See src/dashboard_data.py.
 import src.dashboard_data as _data
+
+
+# Trademark/brand prefixes dropped from the CPU model string for compact
+# display. Vendor-neutral: covers the common x86 and Arm model strings.
+_CPU_BRAND_PREFIX = re.compile(
+    r"^(?:(?:Intel|INTEL|AMD)(?:\((?:R|TM)\))?\s+)?"
+    r"(?:(?:Xeon|XEON|EPYC|Core|Ryzen)(?:\((?:R|TM)\))?\s+)?"
+)
+
+
+def _short_cpu_name(model_name: str) -> str:
+    return _CPU_BRAND_PREFIX.sub("", model_name or "").strip() or (model_name or "")
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -162,15 +176,17 @@ def _prov_caption(*parts: str) -> str:
 def _prov_model(model: str) -> str:
     """Shorten a provider-qualified model id for a caption.
 
-    ``bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0`` is unreadable
-    inline; keep the family and version, drop the routing prefix and date.
+    A Bedrock id (``bedrock/<region>.<provider>.<model>-<date>-v1:0``) is
+    unreadable inline; keep the family and version, drop the routing prefix
+    and date.
     """
     if not model:
         return "?"
     short = model.rsplit("/", 1)[-1]
-    for prefix in ("us.anthropic.", "anthropic.", "us."):
-        if short.startswith(prefix):
-            short = short[len(prefix):]
+    if model.startswith("bedrock/"):
+        # Drop the optional cross-region prefix, then the provider namespace.
+        short = re.sub(r"^(?:us|eu|apac|global)\.", "", short)
+        short = re.sub(r"^[a-z][a-z0-9-]*\.(?=[a-z])", "", short)
     # Trim a trailing Bedrock date/revision suffix (…-20250929-v1:0).
     return re.sub(r"-\d{8}(-v\d+[:.]\d+)?$", "", short)
 
@@ -450,10 +466,10 @@ _nav_section = demo_page.split("::")[0]
 
 st.sidebar.markdown("---")
 # Derive the System/Arch/Cores from the live platform (was hardcoded to a
-# specific GNR box). detect_platform() is the source of truth — same data the
+# specific host). detect_platform() is the source of truth — same data the
 # Platform Discovery page shows.
 _plat = load_platform()
-_sys_name = _plat["model_name"].replace("Intel(R) Xeon(R) ", "").replace("INTEL(R) XEON(R) ", "").strip()
+_sys_name = _short_cpu_name(_plat["model_name"])
 st.sidebar.markdown(
     f"<small><b>System</b>: {_sys_name}<br>"
     f"<b>Arch</b>: {_plat['microarchitecture']}<br>"
@@ -469,7 +485,7 @@ st.sidebar.markdown(f"[Langfuse]({_langfuse_host()}) · [Grafana](http://{_HOST}
 
 if demo_page == "Dashboard":
     _plat_info = load_platform()
-    _cpu_short = _plat_info["model_name"].replace("Intel(R) Xeon(R) ", "").replace("INTEL(R) XEON(R) ", "").strip()
+    _cpu_short = _short_cpu_name(_plat_info["model_name"])
     _total_l3 = _plat_info["l3_per_node_mb"] * _plat_info["numa_nodes"]
 
     st.title("AgentSysPerf Dashboard")
@@ -695,12 +711,12 @@ if demo_page == "Dashboard":
             _dash_df = pd.read_csv(_dash_emon_csv)
 
             def _dash_find_metric(df, keyword):
-                # NaN must read as "not measured", not as a value. On Clearwater
-                # Forest the CWF pyEDP XML defines ZERO TMA nodes, so pyEDP still
-                # emits every metric_TMA_* column but leaves them empty. NaN
-                # passes `is not None`, so the panel drew four bars of nothing
-                # and looked like a rendering failure rather than an unsupported
-                # metric. See memory: "CWF defines zero TMA nodes".
+                # NaN must read as "not measured", not as a value. On CPUs whose
+                # pyEDP metric file defines no TMA nodes, pyEDP still emits every
+                # metric_TMA_* column but leaves them empty. NaN passes
+                # `is not None`, so the panel drew four bars of nothing and
+                # looked like a rendering failure rather than an unsupported
+                # metric.
                 import math
                 for col in df.columns:
                     if keyword.lower() in col.lower():
@@ -867,7 +883,7 @@ elif demo_page == "Platform::Platform Discovery":
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        st.metric("CPU", platform["model_name"].replace("Intel(R) Xeon(R) ", ""))
+        st.metric("CPU", _short_cpu_name(platform["model_name"]))
         st.metric("Vendor", platform["vendor"])
     with col2:
         st.metric("Microarchitecture", platform["microarchitecture"])
@@ -892,12 +908,27 @@ elif demo_page == "Platform::Platform Discovery":
             help=f"Source: {_src}",
         )
     with col3:
-        st.metric("AMX", "Yes" if platform["has_amx"] else "No")
+        if platform.get("has_sve"):
+            st.metric("SVE", "Yes")
+        else:
+            st.metric("AMX", "Yes" if platform["has_amx"] else "No")
     with col4:
         st.metric("AVX-512", "Yes" if platform["has_avx512"] else "No")
 
     st.markdown("---")
-    st.info("Works on **Intel Xeon**, **AMD EPYC**, and **ARM Neoverse**. Thresholds and analysis adapt automatically.")
+    # Report what THIS host is and what it can measure, rather than a blanket
+    # platform-support claim the suite has not validated.
+    _vendor = platform.get("vendor", "unknown")
+    _uarch = platform.get("microarchitecture", "unknown")
+    _src = platform.get("uarch_source", "none")
+    st.info(
+        f"Detected: **{_vendor} {_uarch}** (identified via {_src}). "
+        "Portable layers (l1_subspan, l1_system, l3_perf generic events) run on "
+        "Linux x86_64 and aarch64; top-down/TMA (PerfSpect) and EMON are "
+        "Intel-only. Shipped Terminal-Bench task images are x86_64, so "
+        "end-to-end agentic runs are validated on x86_64 only. Each run's "
+        "coverage line states which layers actually produced data."
+    )
 
 
 elif demo_page == "Platform::Pre-flight Validation":
@@ -1293,7 +1324,7 @@ elif demo_page == "Terminal-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -1550,7 +1581,7 @@ elif demo_page == "Tau-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -1778,7 +1809,7 @@ elif demo_page == "SWE-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -2322,7 +2353,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
     # ═══ Tab 1: Concurrency Sweep ════════════════════════════════════════
     with _scaling_tab_cs:
         st.caption(
-            "How many agents per vCPU before this Xeon saturates? Sweeps "
+            "How many agents per vCPU before this CPU saturates? Sweeps "
             "density = concurrency ÷ vCPU and finds the knee + bottleneck "
             "(ScalingAnalyzer). Normalized by core count, so the knee is comparable "
             "across SKUs. ↔ the Density Study page does the multi-dimensional why."
@@ -4106,7 +4137,7 @@ elif demo_page == "Platform::Architecture":
 | Prometheus | Push or scrape mode |
 | Grafana | Auto-provisioned dashboard |
 | SQLite | Local result store |
-| PowerPoint | Xeon report generator |
+| PowerPoint | Intel plugin report generator (agentsysperf-intel) |
 """)
 
     st.markdown("---")
@@ -4439,13 +4470,13 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
     # Core count
     _sku_rec["Parameter"].append("SKU / Core Count")
     if _rec_workload_class in ("agentic", "latency"):
-        _sku_rec["Recommendation"].append("Xeon 6900P series (96+ cores)")
+        _sku_rec["Recommendation"].append("Highest core count tier (96+ cores)")
         _sku_rec["Rationale"].append("Agentic workloads scale with core count for concurrent agent execution")
     elif _is_memory_bound:
-        _sku_rec["Recommendation"].append("Xeon 6900E series (144 cores, efficiency)")
+        _sku_rec["Recommendation"].append("High-density tier with the most memory channels per core")
         _sku_rec["Rationale"].append("Memory-bound workloads benefit from more memory channels per core")
     else:
-        _sku_rec["Recommendation"].append("Xeon 6700P series (64-86 cores)")
+        _sku_rec["Recommendation"].append("Mid core count tier (64-86 cores)")
         _sku_rec["Rationale"].append("Balanced compute/memory for mixed workloads")
 
     # Memory configuration
@@ -4458,17 +4489,17 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
         _sku_rec["Rationale"].append("Sufficient bandwidth, lower cost")
 
     # SNC configuration
-    _sku_rec["Parameter"].append("SNC Mode")
+    _sku_rec["Parameter"].append("Sub-NUMA Mode")
     if _has_coherency or _rec_workload_class == "agentic":
-        _sku_rec["Recommendation"].append("SNC3 (3 sub-NUMA clusters)")
+        _sku_rec["Recommendation"].append("Sub-NUMA clustering on (SNC/NPS, one domain per cluster)")
         _sku_rec["Rationale"].append("Reduces cross-cluster snoops, improves LLC locality for pinned agents")
     else:
-        _sku_rec["Recommendation"].append("SNC off (monolithic)")
+        _sku_rec["Recommendation"].append("Sub-NUMA clustering off (one NUMA node per socket)")
         _sku_rec["Rationale"].append("Simpler scheduling, no SNC migration overhead")
 
     # Prefetcher
     _sku_rec["Parameter"].append("HW Prefetcher")
-    _sku_rec["Recommendation"].append("DCU Streamer: ON, DCU IP: OFF for attention layers")
+    _sku_rec["Recommendation"].append("L1 streaming prefetcher on; stride (IP) prefetcher off for attention layers")
     _sku_rec["Rationale"].append("Attention has stride-varying patterns; IP prefetcher pollutes LLC")
 
     # THP
@@ -4497,48 +4528,32 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
     # I/O
     _sku_rec["Parameter"].append("I/O & Network")
     if _is_io_bound:
-        _sku_rec["Recommendation"].append("DDIO enabled, 100GbE with RDMA for distributed inference")
-        _sku_rec["Rationale"].append("I/O bound workload benefits from DDIO direct cache injection")
+        _sku_rec["Recommendation"].append("Direct cache injection on, 100GbE with RDMA for distributed inference")
+        _sku_rec["Rationale"].append("I/O bound workload benefits from direct cache injection (DDIO or equivalent)")
     else:
         _sku_rec["Recommendation"].append("Standard NVMe + 25GbE sufficient")
         _sku_rec["Rationale"].append("Workload is not I/O constrained")
 
     st.dataframe(_sku_rec, use_container_width=True, hide_index=True)
 
-    # Platform comparison
-    st.subheader("Platform Comparison for Agentic Workloads")
+    # Platform comparison: vendor-neutral tiers, not product SKUs. Compare
+    # concrete parts by measuring them with this harness, not from a table.
+    st.subheader("Platform Tiers for Agentic Workloads")
     _platform_cmp = [
         {
-            "Platform": "Granite Rapids (Xeon 6900P)",
-            "Cores": "96-128",
-            "LLC": "288-504 MB",
-            "Mem BW": "307 GB/s (12ch DDR5-5600 MCR)",
-            "Key Feature": "AMX, SNC3, P-core density",
+            "Tier": "High core count, high per-core performance",
+            "What to measure": "Agents/core at the throughput knee; p99 turn latency",
             "Best For": "High-concurrency agentic inference",
         },
         {
-            "Platform": "Granite Rapids (Xeon 6900E)",
-            "Cores": "128-144",
-            "LLC": "324-504 MB",
-            "Mem BW": "307 GB/s",
-            "Key Feature": "E-core efficiency, max density",
+            "Tier": "Max density, efficiency cores",
+            "What to measure": "Throughput/W; tail latency under saturation",
             "Best For": "Throughput-oriented batch processing",
         },
         {
-            "Platform": "Emerald Rapids (Xeon 8592+)",
-            "Cores": "64",
-            "LLC": "320 MB",
-            "Mem BW": "307 GB/s (8ch DDR5-4800)",
-            "Key Feature": "Mature ecosystem, wide availability",
-            "Best For": "Existing deployments, moderate concurrency",
-        },
-        {
-            "Platform": "Clearwater Forest (Xeon 6P+E)",
-            "Cores": "288",
-            "LLC": "576 MB",
-            "Mem BW": "800+ GB/s (MCDIMM)",
-            "Key Feature": "3D stacked E-cores, max throughput",
-            "Best For": "Future: max-density agentic serving (2025+)",
+            "Tier": "Mid core count, wide memory",
+            "What to measure": "Memory bandwidth per core; LLC hit rate",
+            "Best For": "Memory-bound or mixed workloads",
         },
     ]
     st.dataframe(_platform_cmp, use_container_width=True, hide_index=True)
@@ -4547,7 +4562,7 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
     st.subheader("Summary")
     if _rec_workload_class == "agentic":
         st.success(
-            "**Agentic workload detected.** Recommended: Xeon 6900P (96+ cores) with SNC3, "
+            "**Agentic workload detected.** Recommended: highest core count tier (96+ cores) with sub-NUMA clustering, "
             "DDR5-5600 MCR, 1GB hugepages for model, and performance power profile. "
             "Pin vLLM to NUMA 0-1, agents to NUMA 2 with 4 cores/agent."
         )
@@ -4560,10 +4575,10 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
     elif _is_compute_bound:
         st.info(
             "**Compute-bound workload.** Recommended: High-frequency P-core SKU, "
-            "AMX-accelerated inference, aggressive batching to amortize overheads."
+            "matrix-accelerated inference where the CPU has it (AMX, SME), aggressive batching."
         )
     else:
         st.info(
-            "**Balanced workload.** Recommended: Standard Granite Rapids configuration "
+            "**Balanced workload.** Recommended: standard platform configuration "
             "with SNC off, balanced power profile. Focus on software optimizations first."
         )

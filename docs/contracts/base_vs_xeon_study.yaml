@@ -7,10 +7,10 @@
 #============================ end_copyright_notice =============================
 
 # =============================================================================
-# AgentSysPerf — Base vs Xeon-Optimized Study (controlled experiment)
+# AgentSysPerf — Base vs Vendor-Tuned Study (controlled experiment)
 # =============================================================================
 # Same discipline as routing_strategy_study.yaml: hold EVERYTHING constant,
-# vary only the optimization profile, measure what Xeon tuning actually buys
+# vary only the optimization profile, measure what CPU tuning actually buys
 # for agentic workloads. Per-axis arms let a gain be ATTRIBUTED (AMX? NUMA?
 # quantization?) instead of disappearing into one opaque "optimized" number.
 # =============================================================================
@@ -18,12 +18,12 @@
 study:
   name: base_vs_xeon_optimization
   hypothesis: >
-    Xeon-specific optimizations (AMX, oneDNN/IPEX, NUMA pinning, hugepages,
+    Vendor-specific optimizations (AMX, oneDNN/IPEX, NUMA pinning, hugepages,
     INT4/accelerator offload) materially reduce p99 task latency and
     cost-per-task for agentic workloads, and the per-axis breakdown shows
     which optimization carries the gain.
   null_hypothesis: >
-    Once a FAIR portable baseline is used and engagement is verified, Xeon
+    Once a FAIR portable baseline is used and engagement is verified, vendor
     tuning yields no statistically significant agentic-task improvement
     beyond what AMX alone provides.
 
@@ -86,7 +86,7 @@ study:
     # hardware counters via HardwareTelemetryPlugin. If a claimed
     # optimization shows ~zero activity (AMX kernel silently fell back to
     # AVX-512; hugepages not actually mapped; QAT idle), the arm is ABORTED
-    # and excluded — never reported as a valid "Xeon-optimized" data point.
+    # and excluded — never reported as a valid "vendor-tuned" data point.
     baseline_purity_check:
       enforce: true
       # The reporter INVALIDATES the whole study if the `base` arm itself
@@ -118,6 +118,6 @@ caveats:
     workload- and model-shape-dependent; re-run across rag_qa, code_agent,
     terminal_bench and at least one larger model before generalizing.
   hardware_specific: >
-    AMX/oneDNN/QAT availability and payoff differ across Xeon generations
+    AMX/oneDNN/QAT availability and payoff differ across CPU generations
     (and are absent on non-Intel). Profiles encode Intel-specific axes;
     label results with the exact CPU SKU.

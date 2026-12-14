@@ -462,7 +462,7 @@ if _phase_records_dir is not None:
         _phase_solutions = _pr.evidence.get("phase_solutions", {})
         _has_solutions = any(s for s in _phase_solutions.values())
         if _has_solutions:
-            with st.expander("Per-Phase Optimization Solutions (Intel Xeon)", expanded=False):
+            with st.expander("Per-Phase Optimization Solutions (CPU)", expanded=False):
                 for _p, _sols in _phase_solutions.items():
                     if _sols:
                         _pattern = _breakdown.get(_p, {}).get("pattern", "")

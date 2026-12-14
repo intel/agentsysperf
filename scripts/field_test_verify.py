@@ -10,7 +10,7 @@
 """
 AgentSysPerf 0.1.0-RC1 Field Testing Verification Script
 
-Verifies that RC1 works on CWF hardware:
+Verifies that RC1 works on the target CPU host:
 - Synthetic CPU baseline collection
 - Scaling sweep (concurrency saturation)
 - Terminal-Bench integration

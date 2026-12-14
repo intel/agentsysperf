@@ -26,8 +26,8 @@ worked because remote access stayed low.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Dict, Mapping, Optional, Sequence
 
 
 class UnsupportedProfileError(RuntimeError):
@@ -66,13 +66,23 @@ class ProfileSpec:
     # so applying it must fail loudly rather than quietly measure the fallback
     # path and label the result as if the optimization were active.
     requires: Sequence[str] = ()
+    # Host settings the run must be taken under, checked read-only against
+    # src.optimization_profiles.host_state before the run starts. Keys are
+    # read_host_state() knobs; values exact strings or ">=N". A profile that
+    # claims a host setting it does not list here is claiming it unverified.
+    host_state: Mapping[str, str] = field(default_factory=dict)
+    # None = vendor-neutral. Vendor-specific reference profiles name their
+    # vendor so listings and reports never present them as the portable set.
+    vendor: Optional[str] = None
 
 
 # ─── Default axis values ──────────────────────────────────────────────
 # Kept as a single source of truth so the projection helper doesn't
 # duplicate them across profiles.
 _AXIS_DEFAULTS: Dict[str, str] = {
-    "isa": "avx512",
+    # Whatever the stock build dispatches on THIS host (AVX2/AVX-512 on x86,
+    # NEON/SVE on Arm). The base arm must not assume an ISA the host lacks.
+    "isa": "platform_default",
     "math_library": "reference",
     "runtime": "vanilla",
     "quantization": "fp32",
@@ -227,6 +237,21 @@ class BaseProfileImpl:
             for cap in self.SPEC.requires
             if not getattr(platform_info, f"has_{cap}", False)
         ]
+
+    @property
+    def vendor(self) -> Optional[str]:
+        return self.SPEC.vendor
+
+    def host_state_failures(self, actual: Optional[Mapping[str, str]] = None) -> list:
+        """Declared host settings this host does not satisfy (empty = OK)."""
+        if not self.SPEC.host_state:
+            return []
+        from src.optimization_profiles.host_state import (
+            check_host_state, read_host_state,
+        )
+        return check_host_state(
+            self.SPEC.host_state, read_host_state() if actual is None else actual,
+        )
 
     def apply(self, *, sut_config: Dict[str, Any]) -> Dict[str, Any]:
         """Layer this profile's axes onto the caller's SUT config.

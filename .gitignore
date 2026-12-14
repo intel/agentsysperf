@@ -50,8 +50,6 @@ experiments/scaling/**/emon.dat
 # Local-only working files (not part of the release)
 docs/misc/
 harness/results/
-.claude/
-CLAUDE.md
 docs/prjmgmt/
 docs/local/
 docs/ppts/

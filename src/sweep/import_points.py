@@ -198,7 +198,7 @@ def import_sweep(
         "vcpu_basis_kind": "cpuset_cores",
         # numa_policy is honest here, unlike SweepSpec's unapplied field: the
         # runner really does pin via a compose-overlay cpuset, verified
-        # in-container on GNR (CpusetCpus=43-85).
+        # in-container on the CPU host (CpusetCpus=43-85).
         "numa_policy": f"cpuset_pinned:{cpuset}" if cpuset else "unpinned",
         "model": agent,
         "replay_fixture": None,

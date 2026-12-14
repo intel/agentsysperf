@@ -12,7 +12,7 @@ Generates an 8-12 slide executive presentation highlighting Xeon EMR performance
 on Terminal-Bench workloads with analyzer insights and recommendations.
 
 Usage:
-    from src.reporting.xeon_pptx import XeonPowerPointGenerator
+    from agentsysperf_intel.reporting.xeon_pptx import XeonPowerPointGenerator
     from src.storage import SQLiteResultStore
 
     generator = XeonPowerPointGenerator()
@@ -142,7 +142,7 @@ class XeonPowerPointGenerator:
         # Default metadata
         metadata = {
             "hardware_sku": "Intel Xeon EMR",
-            "model": "claude-sonnet-3.5",
+            "model": "<llm model>",
             "start_time": datetime.now(),
             "total_tasks": len(tasks),
             "passed_tasks": sum(1 for t in tasks if t.get("passed", False)),
@@ -647,7 +647,7 @@ Workload Distribution:
         elif any(kw in rec_lower for kw in ["cache", "l3", "l2", "l1"]):
             return "Cache Optimization"
         elif any(kw in rec_lower for kw in ["cpu", "core", "frequency", "sku"]):
-            return "Xeon SKU Selection"
+            return "CPU SKU Selection"
         elif any(kw in rec_lower for kw in ["hugepage", "isolcpus", "pinning"]):
             return "System Configuration"
         elif any(kw in rec_lower for kw in ["execution", "command", "async", "parallel"]):

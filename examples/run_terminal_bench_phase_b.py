@@ -72,7 +72,9 @@ def main() -> int:
 
     print("1. Loading synthetic tasks...")
     sample_tasks = generate_sample_tasks(n=args.tasks)
-    adapter = TerminalBenchAdapter(dataset_loader=lambda: sample_tasks)
+    # Sample tasks have no sandbox; the agent's LLM-generated commands run on
+    # this host. That must be an explicit choice, never a silent fallback.
+    adapter = TerminalBenchAdapter(dataset_loader=lambda: sample_tasks, allow_host_exec=True)
     print(f"   {len(sample_tasks)} task(s) ready (with oracles)\n")
 
     print(f"2. Building LiteLLMAgentInvoker (model={args.model})...")

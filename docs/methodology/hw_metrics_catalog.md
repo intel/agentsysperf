@@ -1,4 +1,4 @@
-# Xeon Hardware Metrics Catalog — for Agentic-Stage Perf Characterization
+# CPU Hardware Metrics Catalog — for Agentic-Stage Perf Characterization
 
 Reference list for the `HardwareTelemetryPlugin` implementation. The goal is
 to give every agentic stage (`classify`, `plan`, `summarize`, `rag`,
@@ -19,7 +19,7 @@ and the raw PMU event family. Granularity tags:
 
 > Calibrate every threshold against a known-good run on the target SKU before
 > trusting a verdict. Event names below are families; exact event codes are
-> microarchitecture-specific (Sapphire/Emerald/Granite Rapids differ; codes for
+> microarchitecture-specific (generations and vendors differ; codes for
 > parts not yet launched are not public — do not hard-code them from this doc).
 
 ---

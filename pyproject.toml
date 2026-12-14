@@ -98,7 +98,8 @@ agentsysperf = "src.cli:main"
 
 [tool.pytest.ini_options]
 # Tests are co-located with the code they cover (src/**/test_*.py).
-testpaths = ["src"]
+# plugins/*/tests skip themselves when that plugin is not installed.
+testpaths = ["src", "plugins"]
 python_files = ["test_*.py"]
 addopts = "-q"
 markers = [
@@ -195,18 +196,16 @@ vllm_inference = "src.benchmarks.vllm_inference:VLLMInferenceAdapter"
 l1_subspan = "src.measurements.l1_subspan:L1SubSpanMeasurement"
 l1_system = "src.measurements.l1_system:L1SystemMeasurement"
 l3_perf = "src.measurements.l3_perf:L3PerfMeasurement"
-perfspect = "src.measurements.perfspect:PerfSpectMeasurement"
-# EMON (Intel SEP-based) ships in the separate, unreleased `agentsysperf-emon`
-# plugin, which re-declares this `emon` entry point when installed on an Intel
-# host. Kept out of vendor-neutral core.
+# Vendor-specific measurements ship in the vendor plugins under plugins/:
+# PerfSpect TMA (`perfspect`) is in plugins/intel. EMON (Intel SEP-based) ships
+# in the separate, unreleased `agentsysperf-emon` plugin. Kept out of the
+# vendor-neutral core.
 
 [project.entry-points."agentsysperf.optimization_profiles"]
 base = "src.optimization_profiles:BaseProfile"
-amx_only = "src.optimization_profiles:AMXOnlyProfile"
-amx_onednn = "src.optimization_profiles:AMXoneDNNProfile"
-amx_numa_hugepages = "src.optimization_profiles:AMXNumaHugepagesProfile"
-full_xeon = "src.optimization_profiles:FullXeonProfile"
-openvino_xeon = "src.optimization_profiles:OpenVINOXeonProfile"
+tuned_host = "src.optimization_profiles:TunedHostProfile"
+# Vendor-specific profiles (amx_only, amx_onednn, amx_numa_hugepages,
+# full_xeon, openvino_xeon) ship in plugins/intel.
 
 [project.entry-points."agentsysperf.hardware_telemetry"]
 perf_stat = "src.measurements.l3_perf:PerfStatTelemetry"
@@ -226,7 +225,7 @@ scaling = "src.analyzers:ScalingAnalyzer"
 sqlite = "src.storage:SQLiteResultStore"
 
 [project.entry-points."agentsysperf.report_generators"]
-xeon_pptx = "src.reporting:XeonPowerPointGenerator"
+# The Intel-branded PowerPoint deck (`xeon_pptx`) ships in plugins/intel.
 markdown = "src.reporting:MarkdownReportGenerator"
 
 [tool.setuptools.packages.find]

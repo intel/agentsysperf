@@ -112,7 +112,7 @@ run_node() {
 
 echo "NUMA Comparison: train-fasttext on nodes 0, 1, 2"
 echo "Date: $(date -Iseconds)"
-echo "Hardware: Xeon 6787P, 4 NUMA nodes × 43 cores"
+echo "Hardware: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(lscpu | sed -n 's/^NUMA node(s): *//p') NUMA nodes"
 echo ""
 
 run_node 0

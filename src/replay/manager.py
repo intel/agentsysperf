@@ -57,6 +57,10 @@ class ReplayProxy:
         inject_latency: bool = False,
         strict_miss: bool = True,
         startup_timeout_s: float = 15.0,
+        on_divergence: str = "abort",
+        divergence_threshold: float = 0.95,
+        allow_unverified_fixture: bool = False,
+        command_wait: str = "fixed",
     ) -> None:
         if mode not in ("off", "replay", "record"):
             raise ValueError(f"unknown mode: {mode!r}")
@@ -80,6 +84,15 @@ class ReplayProxy:
         self.inject_latency = inject_latency
         self.strict_miss = strict_miss
         self.startup_timeout_s = startup_timeout_s
+        if on_divergence not in ("abort", "flag"):
+            raise ValueError(f"on_divergence must be abort|flag, got {on_divergence!r}")
+        self.on_divergence = on_divergence
+        self.divergence_threshold = divergence_threshold
+        self.allow_unverified_fixture = allow_unverified_fixture
+        self.command_wait = command_wait
+        # Filled from GET /replay/stats when the proxy stops: per-trial
+        # observation checks, divergences, scripted-wait totals, "valid".
+        self.replay_report: Optional[dict] = None
         self._proc: Optional[subprocess.Popen] = None
 
     @property
@@ -118,6 +131,10 @@ class ReplayProxy:
                 cmd += ["--inject-latency"]
             if not self.strict_miss:
                 cmd += ["--no-strict"]
+            cmd += ["--on-divergence", self.on_divergence,
+                    "--divergence-threshold", str(self.divergence_threshold)]
+            if self.allow_unverified_fixture:
+                cmd += ["--allow-unverified-fixture"]
         elif self.mode == "record":
             cmd += ["--upstream", self.upstream]
             if self.fixture:
@@ -129,6 +146,9 @@ class ReplayProxy:
         proc_env = dict(os.environ)
         if self.upstream_key:
             proc_env["AGENTSYSPERF_UPSTREAM_KEY"] = self.upstream_key
+
+        if self.mode in ("replay", "record"):
+            cmd += ["--command-wait", self.command_wait]
 
         log.info("Starting replay proxy: mode=%s port=%d", self.mode, self.port)
         self._proc = subprocess.Popen(
@@ -158,7 +178,7 @@ class ReplayProxy:
                 return False
             try:
                 # trust_env=False: never route a localhost health check through
-                # a corporate HTTP_PROXY (EMR sets one), which 403s 127.0.0.1.
+                # a corporate HTTP_PROXY (some lab hosts set one), which 403s 127.0.0.1.
                 r = httpx.get(url, timeout=2.0, trust_env=False)
                 if r.status_code == 200:
                     h = r.json()
@@ -172,9 +192,23 @@ class ReplayProxy:
             time.sleep(0.25)
         return False
 
+    def fetch_report(self) -> Optional[dict]:
+        """GET /replay/stats from the running proxy (None if unreachable)."""
+        _probe_host = "127.0.0.1" if self.host in ("0.0.0.0", "") else self.host  # nosec B104
+        try:
+            r = httpx.get(f"http://{_probe_host}:{self.port}/replay/stats",
+                          timeout=5.0, trust_env=False)
+            if r.status_code == 200:
+                return r.json()
+        except httpx.HTTPError:
+            log.warning("could not read replay stats from proxy", exc_info=True)
+        return None
+
     def stop(self) -> None:
         if self._proc is None:
             return
+        if self.mode == "replay" and self._proc.poll() is None:
+            self.replay_report = self.fetch_report()
         self._proc.send_signal(signal.SIGTERM)
         try:
             self._proc.wait(timeout=5)

@@ -49,7 +49,7 @@ class SQLiteResultStore:
         >>> store = SQLiteResultStore(output_dir=Path("/tmp/results"))
         >>> store.store_run_metadata(
         ...     run_id="run_001",
-        ...     metadata={"hardware_sku": "Xeon 8592+", "model": "claude-3"}
+        ...     metadata={"hardware_sku": "<cpu model>", "model": "<llm model>"}
         ... )
         >>> store.store_task_result(
         ...     run_id="run_001",
