@@ -534,7 +534,7 @@ Phase 1 ships with reference adapters for the most common stacks:
 | Classifier | Rule-based (regex + size), 1B SLM (Granite-Micro), Llama-Guard for safety |
 | Memory store | Redis, in-memory dict, SQLite |
 | Hardware telemetry | Prometheus scraper, `dcgmi` for GPUs, `pcm` for Intel CPUs, `perf` (also the optimization-engagement verifier) |
-| Quality judge | LLM-as-judge (GPT-4o, Claude), regex matcher, deterministic check, human queue |
+| Quality judge | LLM-as-judge (any hosted or local LLM), regex matcher, deterministic check, human queue |
 | Workload | terminal_bench, legal_review, rag_qa, code_agent, customer_support, research, mixed_realistic, trace-replay |
 
 ---
@@ -554,7 +554,7 @@ agentsysperf profile \
   --gateway envoy:http://gateway:8080 \
   --inference-backend vllm:http://vllm:8000 \
   --tools-rag qdrant:http://qdrant:6333 \
-  --quality-judge llm:claude-sonnet \
+  --quality-judge llm:<judge model> \
   --output-format dashboard
 ```
 

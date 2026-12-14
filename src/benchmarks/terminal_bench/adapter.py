@@ -17,8 +17,7 @@ intended to serve two purposes:
    measurement plumbing as the SWE-Bench adapter, regardless of which
    runtime is wired in.
 2. Be the canonical example external developers read when adding a
-   new benchmark adapter.  Read it alongside ``docs/EXTENDING.md`` and
-   the ``add-benchmark`` Claude Code agent.
+   new benchmark adapter.  Read it alongside ``docs/EXTENDING.md``.
 
 Decoupling note:  this adapter imports ONLY from
 :mod:`src.protocols` and from sibling benchmark code

@@ -381,7 +381,8 @@ def main() -> int:
         print("Mode: DRY RUN (mock LLM, real command execution)")
         ctx = run_dry_mode(num_turns=6)
     else:
-        if not os.environ.get("OPENAI_API_KEY") and "anthropic" not in args.model:
+        needs_openai_key = "/" not in args.model or args.model.startswith("openai/")
+        if needs_openai_key and not os.environ.get("OPENAI_API_KEY"):
             print("ERROR: OPENAI_API_KEY not set. Use --dry-run for mock mode.", file=sys.stderr)
             return 2
         print(f"Mode: REAL LLM ({args.model})")

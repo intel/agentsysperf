@@ -131,7 +131,7 @@ runs are stored invalid/unverified. Re-record to get a verifiable fixture.
 ## LLM — User's choice
 
 The benchmark is LLM-agnostic. Record a fixture against any
-OpenAI-compatible endpoint (OpenAI, Anthropic via Bedrock, local vLLM,
+OpenAI-compatible endpoint (OpenAI, hosted models via Bedrock, local vLLM,
 etc.). During replay, the proxy serves the recorded response and never
 contacts the LLM.
 

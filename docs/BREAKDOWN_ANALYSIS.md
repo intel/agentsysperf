@@ -60,7 +60,7 @@ sample/count-lines
 **Diagnosis:** Blocked on OpenAI API network latency  
 **CPU classification:** `io_bound` (low CPU utilization, high IPC)  
 **Optimization:**
-- Faster model (gpt-3.5-turbo, claude-haiku)
+- Faster, smaller model
 - Local model deployment (vLLM, TGI)
 - Request batching if multiple calls
 - Async I/O for parallel requests

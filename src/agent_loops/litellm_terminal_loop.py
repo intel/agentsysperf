@@ -200,7 +200,7 @@ class LiteLLMTerminalAgentLoop:
     ----------
     model:
         LiteLLM model identifier (e.g. ``"gpt-4o-mini"``,
-        ``"openai/gpt-4o-mini"``, ``"anthropic/claude-haiku-4-5"``).
+        ``"openai/gpt-4o-mini"``, ``"bedrock/<model id>"``).
     env:
         Environment backend the agent operates in.
     max_turns:

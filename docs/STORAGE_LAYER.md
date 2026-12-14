@@ -1288,7 +1288,7 @@ always do.
 *Verified:* executes on the live DB and is **not** empty — as of 2026-07-30 it
 returns 3 rows, all from the one terminal-bench run that goes through the agent
 loop: `agent_step` (1 span), `llm_call` (30 spans, `llm_tokens_in=440393`,
-`llm_cost_usd=0.61696`, `model_ids='bedrock/us.anthropic.claude-haiku-4-5-…'`) and
+`llm_cost_usd=0.61696`, `model_ids='bedrock/<model id>…'`) and
 `tool_call` (21 spans, token/cost columns NULL rather than 0). Every CLI/synthetic
 run still contributes zero rows, so a page must still degrade gracefully per run.
 
@@ -1969,7 +1969,7 @@ reproducible-by-record** — say so rather than omitting the field.
 > "Never infer a column from a planning doc — planning docs describe intent and
 > frequently diverge from what shipped. When a doc and the code disagree, **the code
 > wins** and you flag the drift explicitly."
-> — `.claude/agents/database-expert.md`
+> — project database-review guidelines
 
 That rule produced §8.1. Apply it to this document too: before depending on anything
 here, re-verify against `src/storage/schema.sql` plus

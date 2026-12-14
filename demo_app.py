@@ -176,15 +176,17 @@ def _prov_caption(*parts: str) -> str:
 def _prov_model(model: str) -> str:
     """Shorten a provider-qualified model id for a caption.
 
-    ``bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0`` is unreadable
-    inline; keep the family and version, drop the routing prefix and date.
+    A Bedrock id (``bedrock/<region>.<provider>.<model>-<date>-v1:0``) is
+    unreadable inline; keep the family and version, drop the routing prefix
+    and date.
     """
     if not model:
         return "?"
     short = model.rsplit("/", 1)[-1]
-    for prefix in ("us.anthropic.", "anthropic.", "us."):
-        if short.startswith(prefix):
-            short = short[len(prefix):]
+    if model.startswith("bedrock/"):
+        # Drop the optional cross-region prefix, then the provider namespace.
+        short = re.sub(r"^(?:us|eu|apac|global)\.", "", short)
+        short = re.sub(r"^[a-z][a-z0-9-]*\.(?=[a-z])", "", short)
     # Trim a trailing Bedrock date/revision suffix (…-20250929-v1:0).
     return re.sub(r"-\d{8}(-v\d+[:.]\d+)?$", "", short)
 

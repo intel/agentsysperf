@@ -656,7 +656,7 @@ class QualityJudgePlugin(ABC):
     """Evaluates whether a task was completed correctly.
 
     Implementations:
-      - LLM-as-judge (Claude, GPT-4o)
+      - LLM-as-judge (any hosted or local LLM)
       - Regex / deterministic check
       - Human review queue (returns pending until human votes)
       - Composite (majority of N judges)

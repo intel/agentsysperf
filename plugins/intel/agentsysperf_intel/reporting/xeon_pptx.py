@@ -142,7 +142,7 @@ class XeonPowerPointGenerator:
         # Default metadata
         metadata = {
             "hardware_sku": "Intel Xeon EMR",
-            "model": "claude-sonnet-3.5",
+            "model": "<llm model>",
             "start_time": datetime.now(),
             "total_tasks": len(tasks),
             "passed_tasks": sum(1 for t in tasks if t.get("passed", False)),
