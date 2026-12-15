@@ -40,7 +40,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FC_HOME=${FC_HOME:-${AGENTSYSPERF_HOME:-$HOME/.agentsysperf}/flat_capacity}
 AS_REPO=${AS_REPO:-git@github.com:intel-sandbox/agentic-sandboxes.git}
-AS_REV=${AS_REV-bb0d9f2e609080575e163de84938b2e66ddee15f}   # main, 2026-11-30
+AS_REV=${AS_REV-c395a13d0b6cdbbc5d6a6e8306f77aaed2722ca0}   # main, 2026-12-15
 AS_SRC=${AS_SRC:-$FC_HOME/agentic-sandboxes}
 export AS_WORK=${AS_WORK:-$FC_HOME/work}
 RUN=${RUN:-capacity}
@@ -212,7 +212,8 @@ stage_run() {
     if [ "$DRY_RUN" != 1 ]; then mkdir -p "$AS_OUT"; note_run start; fi
     for lay in $LAYOUTS; do
         log "run: layout $lay, workloads [$WORKLOADS], engines [$ENGINES], reps $REPS"
-        # engines.sh lets CAP_OVERRIDE put sandboxes on node 1 whatever the layout: dramonly gets none
+        # before its commit aa2f0b0, engines.sh let CAP_OVERRIDE put sandboxes on node 1 whatever the layout:
+        # dramonly gets none, also with an AS_REV older than the pin
         if [ "$lay" = dramonly ]; then cap=(CAP_OVERRIDE=0); else cap=(); fi
         doit env LAYOUT="$lay" ${cap[@]+"${cap[@]}"} bash "$AS_SRC/experiments/accel/engines.sh" || die "engines.sh failed on layout $lay (see $AS_OUT/engines.out)"
     done

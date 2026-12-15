@@ -135,9 +135,10 @@ first step (`--warmup`). For traj the rows are the recorded sessions, whose
 turns take milliseconds, so their p99 moves more between reps than the
 tools' of the other two workloads.
 
-agentic-sandboxes' own `analysis/engines_report.py` pools the cells of a
-workload and engine whatever their layout: do not point it at a result set
-that holds both layouts.
+agentic-sandboxes' own `analysis/engines_report.py` reads the same cells and
+adds the checkpoint columns. At the pinned commit it prints one section per
+layout; before commit c395a13 it pooled both layouts of a workload into one
+row, so do not use an older checkout's report on a result set with both.
 
 ## Checked
 
@@ -145,8 +146,8 @@ that holds both layouts.
   Flat Memory Mode (2026-11-24, agentic-sandboxes
   `reference/accel_gnr_sp1.md`): the per-tool p50 and p99 match that run's
   report.
-- `run.sh fetch check run report` on the same server on 2026-12-14, the
-  smoke run above (2 + 2 sandboxes, 60 s cells, kernel
+- `run.sh fetch check run report` on the same server on 2026-12-14, and
+  again on 2026-12-15 at the pinned commit, the smoke run above (2 + 2 sandboxes, 60 s cells, kernel
   7.4.0-rc2-mmoff-rc2fi, CXL as a plain NUMA node that day): both cells
   ran, a second `run` skipped them, and the report flagged the flat cell
   as bare CXL.
