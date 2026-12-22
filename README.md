@@ -1,5 +1,7 @@
 # AgentSysPerf
 
+> **AgentSysPerf 2.0.0 is released.** It adds multi-node benchmarking on Kubernetes and lives on the [`multi-node`](https://github.com/intel/agentsysperf/tree/multi-node) branch ([release notes](https://github.com/intel/agentsysperf/releases/tag/v2.0.0)). This branch, `main`, carries the single-node 1.x line.
+
 A pluggable benchmark suite for end-to-end agentic AI stacks. Stack-level, not single-endpoint. Plugins for benchmarks, measurements, optimization profiles, and hardware telemetry compose through Python entry points so external developers can ship adapters without forking the suite.
 
 ## Status
