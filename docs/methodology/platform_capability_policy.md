@@ -3,7 +3,7 @@
 How AgentSysPerf behaves on hardware it was not written on — GNR, CWF, SRF,
 EPYC, ARM — and what it is allowed to claim on each.
 
-Written after a Clearwater Forest bring-up (2026-07-28) surfaced a compounding
+Written after runs on a Clearwater Forest host (2026-07-28) surfaced a compounding
 9.2x error in bandwidth-utilization verdicts on an unrecognized platform.
 
 ## The principle
@@ -39,10 +39,10 @@ Rules:
   sentinels like `"Intel (unknown)"` that are literally `!= "unknown"`. Use
   `PlatformInfo.uarch_is_known`. The preflight check previously used the string
   test and therefore reported OK on exactly the hosts where detection failed.
-- **The `"Name (ABBR)"` format is load-bearing.** `_estimate_bandwidth` and
-  `measurements/emon/probe.py` substring-match lowercase fragments (`"granite"`,
-  `"gnr"`). Changing the shape silently breaks bandwidth estimation and EDP
-  metric-file selection.
+- **The `"Name (ABBR)"` format is load-bearing.** `_estimate_bandwidth` and the
+  EMON plugin's probe (installed separately; not in this repository) substring-match
+  lowercase fragments (`"granite"`, `"gnr"`). Changing the shape silently breaks
+  bandwidth estimation and EDP metric-file selection.
 
 ## 2. Memory bandwidth
 
@@ -203,5 +203,5 @@ verdict; a wrong estimate corrupts every verdict that divides by it.
   tests for the binary and `perf_event_paranoid`, so it reports
   `available: True` as non-root and then collects nothing.
 - **Analyzer thresholds are uncalibrated** (0.7 / 0.5 utilization, 30 / 40 TMA).
-  Deferred by the v1.0 plan (quality-8 / features-3 / positioning-5); the fixes
-  here make the *inputs* honest, not the thresholds correct.
+  Deferred at 1.0; the fixes here make the *inputs* honest, not the thresholds
+  correct.

@@ -1,493 +1,426 @@
 # AgentSysPerf
 
-A pluggable benchmark suite for end-to-end agentic AI stacks. Stack-level, not single-endpoint. Plugins for benchmarks, measurements, optimization profiles, and hardware telemetry compose through Python entry points so external developers can ship adapters without forking the suite.
-
-## Status
-
-Active runtime + working harness. Three parts, all live on `main`:
-
-- **Runtime** (top-level `src/` Python package) — Protocols, plugin discovery, CLI, reference plugin implementations, analyzers, trace/StepTrace, storage, exporters, and Streamlit dashboards.
-- **Harness** (`harness/`) — synthetic CPU workloads, perf-stat sampling with cgroup attach, NUMA / hugepages / isolcpus profile applier, replay proxy, and 18+ directories of measured baseline data on Xeon 6787P (Granite Rapids). Runs unchanged.
-- **Methodology** (`docs/methodology/DESIGN.md`) — the 16-section design rationale, plus the integrity principles every plugin honors (stated under Methodology references below).
-
-8 Protocols govern plugins: BenchmarkAdapter, AgentInvoker, Measurement, OptimizationProfilePlugin, HardwareTelemetryPlugin, Analyzer, ResultStore, ReportGenerator. What's wired today:
-
-- **6 BenchmarkAdapters** — synthetic_cpu (9 workloads), terminal_bench (Harbor/Terminus-2), openclaw, swe_bench, tau_bench, vllm_inference.
-- **4 Measurements** — l1_subspan (per-span psutil), l1_system (node-level CPU/runqueue/ctx-switch/mem from /proc), l3_perf (perf-stat, target = system / self / pid:N / cgroup:PATH), perfspect (TMA, Intel). Deeper Intel TMA/EDP telemetry (EMON) is available on Intel hosts through a separate plugin and is not part of the vendor-neutral core.
-- **7 Analyzers** — cpu_bound, cache, memory_leak, memory_bandwidth, breakdown, phase_profiler, scaling (concurrency knee + bottleneck).
-- **6 OptimizationProfilePlugins** — base + 5 Xeon variants; declarative specs only today, `agentsysperf run` does not yet apply or engagement-verify a profile (see the status note under Examples). **1 HardwareTelemetryPlugin** — perf_stat (generic events; vendor-aware telemetry is a future plugin).
-- **Storage + reporting** — a single canonical SQLite result store at `$AGENTSYSPERF_HOME/results.db` (default `~/.agentsysperf`; runs / task_results / measurements / spans / analyzer_verdicts / sweeps / benchmarks / artifacts), schema-versioned with auto-migrations; PowerPoint **and** Markdown report generators, Prometheus/Grafana exporters, Langfuse step-trace export, and an optional DuckDB analytics accelerator + Parquet export.
-- **CLI** — `agentsysperf run` (benchmarks, with record/replay LLM caching), `run-streams` (task-sized Terminal-Bench streams), `report` (md/pptx), `db ls|show|rm`, `analyze`, `analytics`, `export`, plus per-group `list` drill-downs.
-- **Dashboards** — `demo_app.py` (benchmark pages incl. Concurrency Sweep + Density Study) and `live_dashboard.py` (runs real workloads). Both read the canonical store via a shared data-access layer, with a verbatim fallback to legacy JSON during the transition.
-
-## Repository Structure
+A pluggable benchmark suite for end-to-end agentic AI stacks: the agent loop, the tools
+it runs, the sandboxes they run in, and the hardware under all of it. Stack-level, not
+single-endpoint. It runs agent benchmarks (Terminal-Bench, SWE-bench Verified, a
+synthetic CPU suite) on one host or across a Kubernetes cluster, measures them at
+several layers at once (per-span process resources, per-container cgroup CPU, hardware
+counters, network, power, serving metrics), stores every run with its provenance, and
+derives verdicts from the measurements rather than from the agent's own report.
 
 ```
-src/                  Python runtime package
-  protocols.py              8 Protocols: BenchmarkAdapter, AgentInvoker, Measurement,
-                            OptimizationProfilePlugin, HardwareTelemetryPlugin,
-                            Analyzer, ResultStore, ReportGenerator
-  cli.py                    run / run-streams / report / db (ls|show|rm) /
-                            analyze / analytics / export / list + per-group drill-downs
-  home.py                   $AGENTSYSPERF_HOME resolution (canonical store + artifacts)
-  benchmarks/               6 adapters (synthetic_cpu, terminal_bench, openclaw,
-                            swe_bench, tau_bench, vllm_inference)
-  measurements/             l1_subspan, l1_system, l3_perf, perfspect
-  analyzers/                cpu_bound, cache, memory_leak, memory_bandwidth,
-                            breakdown, phase_profiler, scaling
-  optimization_profiles/    6 reference profiles + shared scaffolding
-  replay/                   record/replay proxy + ReplayProxy + fixture validation
-  sweep/                    concurrency-scaling sweep (SweepSpec, HarborSweep)
-  storage/                  SQLite result store + schema + migrations/ +
-                            optional DuckDB analytics (incl. sweeps/sweep_points,
-                            measurements, benchmarks, artifacts)
-  trace/                    StepTrace schema + Langfuse export
-  exporters/                Prometheus / Grafana
-  dashboard/                Plotly figure builders for the Streamlit views
-  reporting/                PowerPoint report generator
-demo_app.py, live_dashboard.py   Streamlit dashboards (ports 7860 / 7861)
-docs/methodology/           DESIGN.md, hw_metrics_catalog.md, example_output.md
-docs/contracts/             Original 12-ABC reference, 11 routing strategies,
-                            study YAMLs (kept as historical reference)
-examples/                   End-to-end driver scripts
-experiments/scaling/        Density-contention experiment (synthetic workers)
-harness/                    Working benchmark harness; results/ holds
-                            measured baseline data on Xeon 6787P
-fixtures/                      Replay fixture format placeholder; record your own (fixtures/README.md)
-docs/benchmark/                Replay methodology documentation
+agentsysperf run | run-streams
+      │  benchmark adapter ─► agent invoker ─► execution engine
+      │                                         docker | k8s-sandbox (agent-sandbox pods) | host
+      │  measurement layers: l1_subspan · l1_system · cgroup_cpu · l3_perf · l3_cgroup · net · power · perfspect · vllm_serving
+      ▼
+result store (SQLite, or PostgreSQL shared across nodes) ─► analyzers ─► report · dashboards · Prometheus · Langfuse
 ```
 
-## Quick Start
+**Status: 2.0.0 release candidate.** The public home is
+https://github.com/intel/agentsysperf. The 1.0 line is the single-host suite; 2.0 adds
+the Kubernetes execution engine, task-sized concurrency ladders (`run-streams`), the
+shared PostgreSQL store, the toolkit deployment, and GPU serving metrics. See
+*Migrating from 1.0.0* at the end, and [`CHANGELOG.md`](CHANGELOG.md) for every change.
 
-### Prerequisites
+## Integrity principles
 
-- **Python 3.12 or 3.13.** The floor is hard: `harbor` and `numpy` both publish
-  no wheels below 3.12, and the resolver reports that as
-  `No matching distribution found for numpy>=2.4.0` — a message that never
-  mentions Python. `pyproject.toml` allows `>=3.12,<3.15`; 3.12 and 3.13 are
-  the versions this suite is tested on. Stock Ubuntu 22.04 gives you 3.10, so
-  install 3.12 explicitly (`apt install python3.12-venv`).
-- **Linux on x86_64.** The portable measurements (`l1_subspan`, `l1_system`)
-  read `/proc` and need no privileges; `l3_perf` shells out to Linux `perf` and
-  needs `kernel.perf_event_paranoid <= 1`; platform detection uses `lscpu`. The
-  `perfspect` measurement additionally requires Intel tools (PerfSpect) and is
-  opt-in — a run without it still completes, with fewer measurement layers.
-  `l3_perf` and `perfspect` program the same hardware counters, so a run keeps
-  one of them: `l3_perf` by default, `perfspect` with
-  `AGENTSYSPERF_PMU_OWNER=perfspect`.
-  Deeper Intel EMON/EDP telemetry is a separate plugin, not core.
+Four rules every plugin honours. They are the whole reason to trust a number this suite
+prints, so they are stated here rather than left to a design appendix:
+
+- **Measured, not assumed.** A reported quantity comes from a counter, a clock, or a
+  probe. Nothing is inferred from a nameplate spec or a per-generation constant: if the
+  value cannot be measured on this host, it is reported as unknown, not estimated into a
+  plausible-looking number.
+- **Verify, don't trust.** Requesting a configuration is not evidence it took effect, so
+  the `OptimizationProfilePlugin` contract requires reading the applied state back
+  (`verify_engaged()`); a profile that cannot prove it engaged does not get credit.
+- **Abort, don't degrade.** When a measurement cannot be taken, the run says so loudly
+  instead of silently producing a partial result that looks complete. Every run prints a
+  coverage line naming each silent layer and its reason. A quiet fallback is worse than an
+  error, because it ships as data.
+- **No fabricated PMU codes.** If a hardware counter is not documented for the SKU under
+  test, the suite does not advertise it. A plausible-looking event encoding guessed from a
+  sibling microarchitecture reads as a real number and is indistinguishable from one
+  downstream.
+
+`docs/methodology/platform_capability_policy.md` works through how these apply to
+platform and capability detection; `docs/methodology/DESIGN.md` is the original design
+rationale.
+
+## Requirements
+
+| Path | Needs |
+|---|---|
+| Single host | Linux x86_64; Python 3.12 or 3.13 (`harbor` and `numpy` publish no wheels below 3.12, so the floor is hard); optional Linux `perf` with `kernel.perf_event_paranoid <= 1` for hardware counters; Docker for Terminal-Bench and SWE-bench tasks (the synthetic suite needs none; a containerd-only host can use nerdctl through a shim, `docs/ENGINES.md` §2) |
+| Kubernetes | a cluster running the agent-sandbox operator and its router (the Intel AI for Enterprise Agent Toolkit installs them), `kubectl` and `helm`; optionally a PostgreSQL server for a shared store |
+
+Stock Ubuntu 22.04 ships Python 3.10, and its own archive has no `python3.12` package.
+Either add the deadsnakes PPA (`sudo add-apt-repository ppa:deadsnakes/ppa && sudo apt
+install python3.12 python3.12-venv`), or, without root, let uv fetch one: run
+`uv python install 3.12 && uv venv --seed --python 3.12 .venv` (`--seed` puts pip in it)
+in place of the `python3.12 -m venv .venv` step below.
+
+## Install
 
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-
-# What's installed?
-agentsysperf list
-
-# Per-group drill-downs
-agentsysperf benchmarks list
-agentsysperf measurements list
-agentsysperf profiles list
-agentsysperf analyzers list
-agentsysperf telemetry list   # + which profile counters nothing can verify here
-
-# Is this host ready for accurate measurements?
-agentsysperf preflight
+git clone https://github.com/intel/agentsysperf && cd agentsysperf
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install --upgrade pip        # a venv's bundled pip can be too old for the extras
+pip install -e .                 # core: the CLI, every built-in plugin, the SQLite store
+agentsysperf list                # what is installed, by plugin group
+agentsysperf preflight           # is this host configured for accurate measurement?
 ```
 
-`preflight` checks perf_event_paranoid, CPU governor, NMI watchdog, NUMA tools,
-PerfSpect availability, and kernel headers. Fix any issues it flags before
-running benchmarks — results collected under `powersave` governor or with
-`perf_event_paranoid > 1` will be incomplete or misleading.
+Install from a clone. The dashboards, `scripts/`, `examples/` and `experiments/` live at
+the repository root and are not in the wheel; `pip install agentsysperf` from PyPI does
+not install this project yet.
 
-Run a benchmark and inspect it — results land in the canonical store
-(`$AGENTSYSPERF_HOME/results.db`, default `~/.agentsysperf`) and are immediately
-visible to the dashboards and `report`:
+| Extra | Adds | For |
+|---|---|---|
+| `dashboard` | streamlit, plotly | `demo_app.py`, `live_dashboard.py`, `multinode_demo.py` |
+| `sandbox` | kubernetes, aiohttp, k8s-agent-sandbox | the `k8s-sandbox` execution engine |
+| `postgres` | psycopg (LGPL-3.0, which is why it is not core) | a `postgresql://` result store |
+| `trace` | langfuse | step-trace export (`AGENTSYSPERF_LANGFUSE=1`) |
+| `analytics` | duckdb | `agentsysperf analytics` and Parquet export over the SQLite store |
+| `inference` | torch, transformers | local-model inference in the six-phase agent and GPU serving work. The default torch wheel is the CUDA build: about 5.2 GB (torch, the NVIDIA runtime and triton) in a 6.4 GB venv, so never core. On a CPU-only host install the CPU wheel first, `pip install torch --index-url https://download.pytorch.org/whl/cpu`, then the extra |
+| `dev` | pytest, ruff, plus streamlit and plotly | running the whole test suite |
+
+`pip install -e ".[dev,dashboard,sandbox,postgres]"` is a reasonable developer install.
+Installing extras needs pip 25.1 or newer: an older pip (the one a Python 3.12 venv
+bundles) backtracks into a pandas source build that fails.
+
+## Quickstart A: one host, no LLM
 
 ```bash
-# Synthetic CPU workloads — no LLM, no network, no API key
 agentsysperf run --benchmark synthetic_cpu --num-tasks 3
-
-# Terminal-Bench — requires Docker/Harbor + OPENAI_API_KEY
-export OPENAI_API_KEY=sk-...   # your OpenAI API key
-agentsysperf run -b terminal-bench --num-tasks 2 --model gpt-4o-mini
-
-agentsysperf db ls                      # runs in the store, newest first
-agentsysperf db show <run_id>           # metadata + tasks + measurement layers
-agentsysperf report <run_id> --format md   # or --format pptx
-agentsysperf db rm <run_id>             # delete a run (cascades its data)
+agentsysperf db ls                          # runs in the store, newest first
+agentsysperf db show <run_id>               # metadata, tasks, measurement layers
+agentsysperf report <run_id> --format md    # or --format pptx
+streamlit run demo_app.py --server.port 7860 --server.address 0.0.0.0 --browser.gatherUsageStats false   # needs [dashboard]
 ```
 
-**Every run reports its own coverage.** Which measurements produced data and
-which analyzers spoke depends on the host — `l3_perf` needs `perf` access,
-`perfspect` needs Intel tools — so a run states what it got and why it
-missed the rest rather than leaving a partial run looking complete:
+Results land in the canonical store, `$AGENTSYSPERF_HOME/results.db` (default
+`~/.agentsysperf`), and are immediately visible to the dashboards and `report`.
+
+> **Reference implementation only.** The AgentSysPerf dashboard is a sample UI provided for
+> demonstration and evaluation. It is not part of the supported AgentSysPerf product, which is
+> the command-line tool. It has no authentication of its own and is not intended for
+> production use. If you deploy it, you are responsible for securing it, for example behind
+> ingress-nginx basic-auth or your platform's gateway, and for restricting network access.
+>
+> That holds for all three Streamlit apps (`demo_app.py`, `live_dashboard.py`,
+> `multinode_demo.py`) and for the dashboard chart; each page says so at the top. Run one
+> with `--server.address 0.0.0.0` only on a network you trust.
+
+**Every run reports its own coverage.** Which measurements produced data and which
+analyzers spoke depends on the host (`l3_perf` needs `perf` access, `perfspect` needs
+Intel's PerfSpect and a span over 30 s, `net` and `cgroup_cpu` need a container), so a
+run states what it got and why it missed the rest:
 
 ```
 Run synthetic_cpu_1785382672: 3/3 passed, 7 records.
-measurements 2/4 active (l3_perf: no records for any span; perfspect: no records for any span)
-analyzers 3/7 emitted (cache: needs layer(s) l3; cpu_bound: needs layer(s) l3; ...)
+measurements 3/9 active (l3_perf: no records for any span; perfspect: no records for any span; ...)
+analyzers 3/9 emitted (cache: needs layer(s) l3; cpu_bound: needs layer(s) l3; ...)
 ```
 
-Counts are derived from what actually reached the store, not from what was
-discovered, so a probe that registered and collected nothing reads as silent.
-Add `-v`/`--verbose` for the INFO-level detail behind each skip.
+Counts are derived from what reached the store, not from what was discovered, so a
+probe that registered and collected nothing reads as silent. `-v` shows the reason
+behind each skip; `agentsysperf preflight --fix` fixes the fixable host settings.
 
-**LLM replay caching** — record an LLM trajectory once, replay it free
-thereafter (skips the cost/latency/variance, still measures hardware):
+## Quickstart B: Terminal-Bench on one host
 
 ```bash
-agentsysperf run -b terminal-bench --tasks task-a,task-b --record /tmp/tb2.jsonl   # live (records turns)
-agentsysperf run -b terminal-bench --tasks task-a,task-b --replay /tmp/tb2.jsonl   # free, deterministic
+export OPENAI_API_KEY=sk-...                # or --llm-base-url / --llm-api-key for a gateway
+export AWS_EC2_METADATA_DISABLED=true       # exactly `true`; see below
+export LITELLM_LOCAL_MODEL_COST_MAP=True    # litellm's packaged cost map, no fetch at import
+agentsysperf run -b terminal-bench --tasks fix-git,regex-chess --model gpt-4o-mini
 ```
 
-Note: `--replay` requires `--tasks` (explicit task names that match what was recorded).
-Use `-n` only with `--record` for first-time recording from the dataset.
-
-### Quickstart: Populate all demo app tabs (offline, no API key)
-
-Start fresh and fill the entire Terminal-Bench dashboard locally with one command sequence. All steps work offline — the `--dry-run` and `--record` workflows use cached data:
+- **`AWS_EC2_METADATA_DISABLED=true` for every LLM-backed run.** Off EC2, the AWS client
+  litellm loads probes the instance-metadata address on every call and times out, about
+  2 s per call, charged to whichever span is open. It inverts phase verdicts; `preflight`
+  checks it. The value must be exactly `true` (botocore ignores `1` and `yes`).
+- **On a cluster, screen task images first:** `scripts/screen_task_images.sh <node>
+  <task...>` creates one probe pod per task on that node and prints `OK`, `NOPY`, `NOPIP`
+  or `FAIL`; only `OK` is runnable. Image-mode sandbox pods bootstrap with `exec python3`
+  and then `pip install` the runtime, so an image without `python3` exits 127 and one
+  whose `python3` has no `pip` fails one step later; either way the task blocks until
+  `--timeout`, so raising the timeout makes it worse. Where `k8s-sandbox` boots tasks
+  from their images, `run` and `run-streams` apply the screen shipped as
+  `src/agentsysperf/data/tb2_screen.json`: a named task it failed is refused (exit 2), and
+  a default set or `-n`/`--full` slice drops it and says so (`docs/ENGINES.md` §4). Docker
+  runs use Harbor's own container path and need no screen.
+- **Record once, replay free.** `--record` captures the LLM turns; `--replay` serves
+  them, skipping the cost and the run-to-run variance while still measuring hardware on
+  this machine. `--replay` requires `--tasks`, naming what was recorded, and a task the
+  fixture does not hold fails its trial rather than retrying. The replay proxy discards
+  the recorded model latency unless `AGENTSYSPERF_REPLAY_INJECT_LATENCY=true`. Under
+  `--record` an upstream error reaches the agent with the upstream's own status and body
+  and is not recorded, so the next rule judges a record run as it does a live one. The
+  fixture then has no reply for a turn whose calls were all refused, and `--replay` stores
+  that trial as an execution error even where the record run scored it (the model's own
+  limit, after a command). The proxy logs each call to `replay_proxy.log` in the run's
+  artifact directory (`--output`, by default `$TMPDIR/agentsysperf_scratch/<run_id>`).
+- **A task the model endpoint failed is an error, not a 0.** Before the agent has run a
+  command: three turns in a row with no usable reply, failed model calls and empty replies
+  counted together (`AGENTSYSPERF_LLM_MAX_FAILED_GENERATIONS`), two empty replies in a row,
+  or no usable reply on any turn. After it has: three failed calls whose cause is the
+  endpoint (HTTP 5xx, 429 or 408, a timeout, a refused or reset connection, a failed DNS
+  lookup, or a failure that names no cause) with no usable reply between them; an empty
+  reply neither counts nor starts the count again. Any of these, or an environment that
+  never came up, stores the task with status `error`: not scored, and out of the pass rate
+  and the throughput. `run` then prints the count in red and exits 1; a task the agent ran and
+  failed is scored and exits 0. After a command, a failed call that is the model's own
+  limit (another HTTP 4xx: a bad request, the context window, content policy; a
+  context-window or content-policy error is one whatever its status) leaves the task
+  scored, and so do two empty replies in a row, which end the agent's loop with
+  `runs.metadata.stopped_early_tasks` saying why. A model client that cannot import a
+  module it needs, or an endpoint that answers 401, 403 or 404, stops the run at its first
+  task.
 
 ```bash
-# 1. Synthetic CPU baseline (Hardware Baselines tab)
-agentsysperf run --benchmark synthetic_cpu --num-tasks 9
-
-# 2. Concurrency sweep (Concurrency Sweep tab, no API key needed)
-#    --dry-run cells are SYNTHETIC modeled points, not measurements. They are
-#    stored with data_source=synthetic and the dashboard badges them; drop
-#    --dry-run (and add --fixture) for a real, measured sweep.
-agentsysperf sweep run --dry-run
-
-# 3. Launch dashboard — all tabs now populated
-streamlit run demo_app.py --server.port 7860 --server.address 0.0.0.0
+agentsysperf run -b terminal-bench --tasks fix-git,regex-chess --record /tmp/tb2.jsonl
+agentsysperf run -b terminal-bench --tasks fix-git,regex-chess --replay /tmp/tb2.jsonl
 ```
 
-That's it. You now have a measured Hardware Baseline, a synthetic Scaling sweep, and system state visible. To populate the Agent Performance tab with **real** terminal-bench data, you need an LLM key:
+**`run-streams` (task-sized Terminal-Bench streams)** runs N tasks concurrently, each in
+a worker sized from its task metadata, with fail-closed admission gates, and stores each
+task run as a run of its own (rung N of a ladder as `<run-id>_n<N>_s<slot>_<task>`;
+`docs/STREAMS.md` §3 reads a rung back). Replay a fixture you recorded against
+the default 19-task selection with 48 unpinned worker slots:
 
 ```bash
-# Optional: real agent runs (requires OPENAI_API_KEY + Docker/Harbor)
-export OPENAI_API_KEY=sk-...
-agentsysperf run -b terminal-bench --num-tasks 2 --model gpt-4o-mini
+agentsysperf run-streams --slots 48 --replay /path/to/your/fixture.jsonl
+agentsysperf run-streams --rungs 1,8,16 --replay /path/to/your/fixture.jsonl   # a ladder
 ```
 
-### Full Terminal-Bench workflow: all five views
+Each task run's replay proxy logs to `replay_proxy.log` in a directory named after the
+task run's id: `<output>/<task-run-id>/` with `--output`, else
+`$TMPDIR/agentsysperf_scratch/<task-run-id>/`.
 
-The dashboard reads from four different data sources, so each view has its own population path:
+[`examples/terminal_bench_task_sized_replay/README.md`](examples/terminal_bench_task_sized_replay/README.md)
+is the worked example; `docs/STREAMS.md` explains the ladder, its gates and how to read
+one. The repository ships only a format placeholder under `fixtures/` (every lookup
+misses); `fixtures/README.md` says how to record your own.
 
-| View | Data Source | Population Command |
-|------|-------------|--------------------|
-| **Hardware Baselines** | Synthetic CPU + L3 perf | `agentsysperf run --benchmark synthetic_cpu --num-tasks 9` |
-| **Agent Performance** | Terminal-Bench + L1/L3 | `agentsysperf run -b terminal-bench --num-tasks 2 --model gpt-4o-mini` (needs OPENAI_API_KEY) |
-| **Scaling (Concurrency Sweep)** | Sweep experiment | `agentsysperf sweep run --dry-run` (synthetic cells) or `agentsysperf sweep run --fixture <f.jsonl>` (real, measured, hours) |
-| **Hardware Analysis** | Intel TMA telemetry | Requires the separate Intel-only EMON plugin (not included) |
-| **Recommendations** | All above + analyzer verdicts | Auto-populated by all above; visible once any analyzer emits verdicts |
+## Quickstart C: a cluster, with the Agent Toolkit
 
-**Important caveats:**
-
-- **A normal run collects all four core measurement layers.** If the optional
-  Intel-only EMON plugin is installed, EMON needs exclusive PMU access — while
-  the SEP driver holds it, `perf`-based layers report physically impossible
-  counts (which the probes reject rather than average in), so EMON runs on its
-  own pass, separate from the `perf`-based layers.
-- **Terminal-Bench reports 4 pipeline phases, not 5.** `admit` (container
-  provisioning + setup), `reason`, `act`, `commit`. There is no `retrieve` span
-  because these agents do filesystem inspection (`grep`/`find`/`cat`) as shell
-  actions — that is `act`. `retrieve` means semantic retrieval (embeddings,
-  vector index); see `benchmarks/six_phase_agent` for a workload that has it.
-  Phases with no spans are omitted, so the four shown sum to 100%.
-- **`--replay` is not currently a zero-cost path for Terminal-Bench.** The
-  committed fixture was recorded with a different agent, and `trial_key` hashes
-  the first user message, so every lookup misses and the agent takes no actions.
-  Record your own fixture first (`--record`), then replay it.
-**Task-sized Terminal-Bench streams** — run the retained replay fixture with
-the default 23-task selection and explicit unpinned worker slots:
+On a cluster built with the [Intel Agent Toolkit](https://github.com/intel/agent-toolkit)
+(installed by [Toolkit Manager](https://github.com/intel/toolkit-manager) v1.2.0 or later),
+the classic agentic stack, or any cluster that runs the agent-sandbox operator (v0.5.0 or
+later), publish the cluster's facts once as the `asp-cluster-env` contract: a ConfigMap, two
+Secrets and the driver's RBAC, made by hand from this checkout
+([`docs/TOOLKIT_ONBOARDING.md`](docs/TOOLKIT_ONBOARDING.md) §2). The driver
+chart reads it, so a run then needs no cluster-specific value beyond where your recorded
+fixture is:
 
 ```bash
-agentsysperf run-streams \
-  --slots 48 \
-  --replay /path/to/your/fixture.jsonl \
-  --ref 1
+helm install smoke deploy/chart -n agent-sandbox-system -f deploy/chart/presets/smoke.yaml
+helm install rs1   deploy/chart -n agent-sandbox-system -f deploy/chart/presets/streams-replay.yaml \
+  --set persistence.mode=hostPath --set nodeName=<node> --set persistence.hostPath.results=<store-dir> \
+  --set persistence.hostPath.harborCache=<cache-dir> --set streams.replay=/work/results/fixture.jsonl
+helm install tb1   deploy/chart -n agent-sandbox-system -f deploy/chart/presets/tb2-gateway.yaml
+kubectl -n agent-sandbox-system logs -f job/smoke-agentsysperf-driver-1
 ```
 
-See the [full task-sized replay workflow](examples/terminal_bench_task_sized_replay/README.md)
-for prerequisites, pinned scheduling, admission checks, cleanup, sweeps, and
-timing semantics.
+In that order: `smoke` proves image, contract and store; `rs1` proves the sandbox path
+with no model, replaying a fixture you copied into `<store-dir>` on `<node>` (the pod sees
+it under `/work/results`); `tb1` adds the gateway and a scored verifier. Results appear
+in the shared store, which `agentsysperf db` and `report` read, and on the dashboard if
+you install its chart (`deploy/dashboard/`). The dashboard is a reference implementation
+only, as the note under Quickstart A says: a sample UI with no authentication of its own,
+not part of the supported product. Its chart refuses to render an Ingress without a
+login, and runs the pod as a non-root user. The full guide is
+[`docs/TOOLKIT_ONBOARDING.md`](docs/TOOLKIT_ONBOARDING.md); which toolkit releases this
+release has been run on is [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
-End-to-end examples (require Linux `perf` and `kernel.perf_event_paranoid=-1`):
+**Without a contract:** pass the same keys as `toolkit.clusterEnvValues`, or plain
+values; `docs/KUBERNETES.md` covers the chart, placement, stores and the host-CLI path
+against a cluster.
+
+## Concepts
+
+- **Run** — one `agentsysperf run`, or one task run of `run-streams`: a benchmark, an agent, an
+  engine, a measurement profile, stored with its environment fingerprint and provenance.
+- **Task** and **phase** — a benchmark task's spans are tagged `admit` (provisioning),
+  `retrieve`, `reason` (LLM calls), `act` (tool calls) and `commit` (verification);
+  Terminal-Bench agents have no `retrieve` span, so four phases sum to 100%.
+- **Measurement layer** — a plugin that emits records for spans; each has a `layer` tag
+  analyzers select on (`docs/measurement_layers.md`).
+- **Measurement profile** — a named set of layers recorded with the run
+  (`agentsysperf measurements profiles`): `baseline`, `minimal`, `density`, `cluster`,
+  `intel-deep`, `power`, `serving`, plus your own in `agentsysperf.toml`.
+- **Analyzer** — a pure function from records to verdicts with evidence and confidence
+  (`docs/ANALYZER_GUIDE.md`).
+- **Execution engine** — where a task's commands run: `docker`, `k8s-sandbox`, `host`, or
+  a plugin (`docs/ENGINES.md`).
+- **Agent invoker** — which agent drives a run (`litellm`, `terminus-2`, `noop`), recorded
+  with where its loop executes.
+- **Result store** — SQLite by default, PostgreSQL by DSN (`docs/STORAGE_LAYER.md`).
+- **Sweep, ladder, rung** — a concurrency series: `sweep run` drives Harbor at rising
+  density; `run-streams --rungs` drives task-sized slots, and rung N's task runs are stored
+  as `<run-id>_n<N>_s<slot>_<task>[_r<k>]`.
+
+## Command line
+
+| Command | Purpose |
+|---|---|
+| `agentsysperf run` | run a benchmark (`terminal-bench`, `swe-bench`, `synthetic_cpu`) and persist it |
+| `agentsysperf run-streams` | task-sized Terminal-Bench streams, one rung or a `--rungs` ladder |
+| `agentsysperf sweep run` / `sweep import` | a Harbor concurrency sweep for the scaling analyzer; import one taken by a shell runner |
+| `agentsysperf db ls` / `db show` / `db rm` | inspect and manage the store |
+| `agentsysperf report` | a Markdown or PowerPoint report for a run |
+| `agentsysperf analyze` | re-run the analyzers over a results directory |
+| `agentsysperf analytics` / `export` | DuckDB cross-run summary; Parquet export |
+| `agentsysperf preflight` | host readiness, with `--fix` |
+| `agentsysperf list` and the `benchmarks`, `measurements`, `analyzers`, `profiles`, `telemetry`, `agents` groups | what is installed; `measurements profiles`; `agents preflight` |
+
+`docs/CLI.md` is the generated reference for every command and flag.
+
+## Configuration
+
+Everything site-specific is an environment variable or a file, never a code edit:
+`AGENTSYSPERF_HOME` (the store directory), `AGENTSYSPERF_STORE_DSN` (a `postgresql://` or
+`sqlite://` store), `AGENTSYSPERF_ENGINE`, the measurement-profile file
+(`./agentsysperf.toml` or `AGENTSYSPERF_PROFILES`), and `config/cluster.yaml` for where a
+cluster's router, gateway and measured nodes are. `docs/CONFIGURATION.md` describes every
+`AGENTSYSPERF_*` variable the code reads.
+
+## Execution engines and plugins
+
+An engine names where a task's commands run and, for `run-streams`, the admission and
+cleanup gates for them: `docker` (default), `k8s-sandbox` (agent-sandbox pods through the
+router), `host` (this machine, for benchmarks whose tasks declare no container). Select
+one with `--engine`/`-e` or `AGENTSYSPERF_ENGINE`; `agentsysperf list` shows what is
+installed. `docs/ENGINES.md` has the model, the selection rules and a worked plugin;
+[its §3](docs/ENGINES.md#3-selecting-an-engine) tables the three ways to run: Docker on
+one host, Kubernetes with the Helm chart, and Kubernetes on a toolkit cluster.
+
+Plugins are plain Python classes registered on entry-point groups in their own
+`pyproject.toml`; nine groups are defined (benchmarks, measurements, analyzers,
+optimization profiles, hardware telemetry, agent invokers, result stores, report
+generators, engines). A plugin that fails to import is logged and skipped, never raised.
+`docs/PLUGIN_DEVELOPMENT.md` walks through each contract with snippets the test suite
+executes.
+
+## Comparability and the idle machine
+
+This suite is meant to be run on other silicon, so it matters which numbers survive a
+cross-vendor comparison. The distinction is about the metric, not the collection:
+
+| Metric | Cross-vendor? | Why |
+|---|---|---|
+| Wall time, throughput, task pass rate | **Yes** | definition-independent |
+| cgroup `usage_usec` (CPU-seconds), CFS throttling | **Yes** | Linux CFS accounting; identical semantics on any kernel |
+| IPC | with care | compare only at matched SMT and governor |
+| `cache_miss_pct`, `branch_miss_pct` | **No** | generic perf events map to different hardware events, even different cache levels, per vendor |
+| TMA (frontend/backend/retiring) | **No** | an Intel pipeline model; another vendor's breakdown is a different model |
+| Package power (`power`) | **No** as measured | RAPL/MSR, node-scoped; records carry `concurrent_spans` so it is never read as per-task |
+
+Two rules follow, and both are enforced rather than documented only. **Use
+`--measurement-profile baseline`** for anything you intend to compare: it selects only
+vendor-portable layers and requires a replay LLM, because live-LLM run-to-run variance
+(about ±15%) exceeds the hardware effect being measured; `--allow-profile-mismatch`
+overrides it and stores the run as not comparable. **Run on an idle machine.** Every run
+records governor, turbo, SMT, kernel, microcode, mitigations and cpuset, but co-tenancy
+is not portably observable: two identically configured same-SKU nodes measured 5.95%
+apart in CPU-seconds per unit of work (against a 0.29% run-to-run CV) because one also
+hosted other services, and the counters that would show it are vendor-specific uncore
+counters. It cannot be corrected for afterwards; it has to be absent.
+
+## Known limitations
+
+- **Optimization profiles are not wired into `agentsysperf run`.** The six profile plugins
+  and the engagement-verify machinery are real and tested (`examples/run_profile_verify.py`),
+  but `run` never calls `apply()` or `verify_engaged()`, and `runs.optimization_profile` is
+  NULL on every stored row. Do not read a run as taken under a profile.
+- **`openclaw` and `tau_bench` are importable but unregistered.** Neither can score, so
+  `agentsysperf list` does not offer them.
+- **Node labels use the `agentsysperf.intel.com/` domain**, because the toolkit's deploy
+  selects on it. Renaming it needs the toolkit side to move in the same release.
+- **No toolkit release publishes the contract**, Toolkit Manager v2.0.0 included, so
+  Quickstart C's is made by hand (`docs/TOOLKIT_ONBOARDING.md` §2).
+- **On Kubernetes one gateway key and one mesh identity serve every agent, task-pod egress
+  is whatever policy selects the pods, and there is no tool gateway** (`docs/KUBERNETES.md`
+  §11).
+- **Off the Agent Toolkit, nothing limits who may connect to a task pod's runtime**
+  (TCP 8888, which runs commands in the pod): the driver chart ships no ingress
+  NetworkPolicy for the task pods, so any pod on the cluster network can reach it.
+  Planned for 2.0.1; until then, add your own (`docs/KUBERNETES.md` §11).
+- **Isolation runtimes** (Kata, Firecracker) are not engines yet; RuntimeClass options for
+  `k8s-sandbox` are on the engine roadmap (`docs/ENGINES.md` §8).
+- **Hardware counters inside a pod** need the role observers (`deploy/cluster/`) or an
+  ssh-reachable node; a plain driver pod has no PMU access and says so. Socket-level
+  uncore counters are not collected by any shipped layer.
+
+## Repository layout
+
+```
+src/agentsysperf/        the package (import name `agentsysperf`); tests sit beside the code
+  cli.py, run_driver.py, protocols.py, engines/, agent_loops/, replay/, streams/, storage/
+  benchmarks/            synthetic_cpu, terminal_bench, swe_bench, vllm_inference, environments/
+  measurements/          l1_subspan, l1_system, cgroup_cpu, l3_perf, l3_cgroup, net, power, perfspect, vllm_serving
+  analyzers/             cpu_bound, cache, memory_leak, memory_bandwidth, breakdown, phase_profiler, network_latency, scaling, task_signature
+  dashboard/, reporting/, exporters/, trace/, launch/, pmu/, platform/
+demo_app.py, live_dashboard.py, multinode_demo.py   Streamlit dashboards (ports 7860 / 7861 / 7870)
+deploy/                  chart/ (the driver as a Helm chart, with presets/), dashboard/, cluster/ (node
+                         topology: profile, apply.sh, observers), driver/ (image, RBAC, PVCs), observability/
+docs/                    guides, methodology, ADRs, diagrams
+examples/, scripts/, experiments/, harness/, monitoring/, fixtures/, config/
+```
+
+## Security
+
+Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md), which also lists what
+a deployment has to secure itself: the dashboards are a reference implementation with no
+login of their own, and the services a run starts speak plain HTTP without
+authentication. The dashboard chart refuses to render an Ingress without a login and
+runs as a non-root user; its experiment launchers are off by default and are refused
+without a login (`deploy/dashboard/README.md`); proxy credentials are never copied into task pods; a store
+DSN's password is masked wherever it is printed; the sandbox router token is read by each
+worker from its own environment and never pickled or stored. `bandit -c pyproject.toml -r
+src scripts examples deploy -ll` is a release gate.
+
+## License and contributing
+
+Apache-2.0 ([`LICENSE`](LICENSE)); the optional `postgres` extra pulls in psycopg
+(LGPL-3.0). Contributions take the Developer Certificate of Origin sign-off
+(`git commit -s`); see [`CONTRIBUTING.md`](CONTRIBUTING.md) and
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md). Tests sit beside the code they cover:
 
 ```bash
-# 9 synthetic CPU tasks with L3 perf-stat per span (per-PID attribution by default)
-python examples/run_synthetic_with_l3.py --duration 2
-
-# Optimization profile engagement-verify against the installed telemetry
-python examples/run_profile_verify.py
+pip install -e ".[dev,dashboard,analytics,sandbox,postgres,trace]"
+python -m pytest -q -m "not load_sensitive"      # the suite; -rs shows each skip's reason
+python -m pytest -q scripts/                     # the scripts' own tests
 ```
 
-**Status — optimization profiles are not yet wired into runs.** `agentsysperf run` has no `--profile` flag: it never calls `apply()` or `verify_engaged()`, and the `optimization_profile` field on a stored run is always empty. What ships today is the six declarative profile specs plus the engagement-verify machinery, exercised only by `examples/run_profile_verify.py`. Measuring one workload under `base` vs `amx_*` and attributing the delta — the reason profiles exist — is future work.
-
-Running that example today, all 5 Xeon profiles fail engagement-verify with explicit "counter not advertised" failures. That is honest reporting rather than a bug, but the gap is a *naming* one as much as a hardware one: profiles declare derived metric names (`amx_active_cycle_ratio`, `hugepage_fault_ratio`) which are matched literally against a plugin's `available_events`, and 4 of the 6 declared counters are not PMU quantities at all — they come from `/proc/vmstat`, QAT sysfs, and oneDNN/OpenVINO instrumentation. Shipping vendor PMU telemetry (`intel_pcm`) is therefore necessary but not sufficient. See `docs/measurement_layers.md` and the naming contract on `HardwareTelemetryPlugin` in `src/protocols.py`.
-
-## Plugins and discovery
-
-Plugins are pure Python classes registered via entry points in their package's `pyproject.toml`:
-
-```toml
-[project.entry-points."agentsysperf.measurements"]
-my_probe = "my_pkg.probe:MyMeasurement"
-```
-
-Seven entry-point groups are defined:
-
-- `agentsysperf.benchmarks` — implementations of `BenchmarkAdapter`
-- `agentsysperf.measurements` — implementations of `Measurement`
-- `agentsysperf.optimization_profiles` — implementations of `OptimizationProfilePlugin`
-- `agentsysperf.hardware_telemetry` — implementations of `HardwareTelemetryPlugin`
-- `agentsysperf.analyzers` — implementations of `Analyzer`
-- `agentsysperf.result_stores` — implementations of `ResultStore`
-- `agentsysperf.report_generators` — implementations of `ReportGenerator`
-
-`agentsysperf list` enumerates whatever pip-installed plugins advertise themselves on those groups. A plugin that errors on import is logged and skipped, not raised — a third-party plugin breaking does not break the CLI.
-
-## Methodology references
-
-- `docs/methodology/DESIGN.md` — full design document, 16 sections
-- `docs/contracts/plugin_contracts.py` — original 12-ABC reference for context
-- `docs/contracts/routing_strategies.py` — 11 reference routing strategies (paper)
-- `docs/contracts/optimization_profiles.py` — original 6 profile reference (now ported to runtime)
-
-### Integrity principles
-
-Four rules every plugin honors. They are the whole reason to trust a number this
-suite prints, so they are stated here rather than left to a design appendix:
-
-- **Measured, not assumed.** A reported quantity comes from a counter, a clock, or
-  a probe. Nothing is inferred from a nameplate spec or a per-generation constant —
-  if the value cannot be measured on this host, it is reported as unknown, not
-  estimated into a plausible-looking number.
-- **Verify, don't trust.** Requesting a configuration is not evidence it took
-  effect, so the `OptimizationProfilePlugin` contract requires reading the applied
-  state back (`verify_engaged()`) — a profile that cannot prove it engaged does not
-  get credit for the run. (The runner does not call this yet; see the status note
-  under Examples.)
-- **Abort, don't degrade.** When a measurement cannot be taken, the run fails
-  loudly instead of silently producing a partial result that looks complete. A
-  quiet fallback is worse than an error, because it ships as data.
-- **No fabricated PMU codes.** If a hardware counter is not documented for the
-  SKU under test, the suite does not advertise it. A plausible-looking event
-  encoding guessed from a sibling microarchitecture reads as a real number and is
-  indistinguishable from one downstream, which is the worst failure mode a
-  benchmark has.
-
-`docs/methodology/platform_capability_policy.md` works through how these apply to
-platform and capability detection.
-
-## Datasets
-
-The `harness/datasets/` directory is excluded from the repository due to size. See `harness/README.md` for instructions on fetching Terminal-Bench 2 and other datasets separately.
-
-## Running the analyzers, sweeps, and dashboards
-
-Crisp commands for everything added recently. Activate the env first:
-
-```bash
-source .venv/bin/activate                                              # your venv
-pip install -e ".[dashboard,trace]"                                    # extras for UI + Langfuse
-```
-
-### See what's installed
-
-```bash
-agentsysperf list           # every plugin
-agentsysperf analyzers list # just analyzers: cpu_bound, cache, memory_leak,
-                         # memory_bandwidth, phase_profiler, scaling
-```
-
-### Per-span analyzers (cpu_bound, cache, memory_leak, memory_bandwidth)
-
-These run automatically over a results directory — you do NOT name one; every
-discovered analyzer fires. Make records, then analyze:
-
-```bash
-python examples/run_synthetic_l1_l3.py                       # writes /tmp/agentsysperf_scratch/synthetic_l1_l3/
-agentsysperf analyze /tmp/agentsysperf_scratch/synthetic_l1_l3/    # tree output
-agentsysperf analyze /tmp/agentsysperf_scratch/synthetic_l1_l3/ --format json
-```
-
-Note: `scaling` is a registered analyzer but does NOT fire from
-`agentsysperf analyze` — it is sweep-scoped. Run it via its own driver below.
-
-### Phase profiler (Reason/Act breakdown + inflection)
-
-```bash
-python examples/run_phase_profiler_tb2.py --dry-run   # mock LLM, no API key needed
-```
-
-### Concurrency-scaling sweep (ScalingAnalyzer: knee + bottleneck, "agents per vCPU")
-
-The sweep runs the agent at rising concurrency, then ScalingAnalyzer finds the
-saturation knee and classifies the bottleneck. It runs `analyze_sweep()`
-internally and writes the verdict to SQLite.
-
-```bash
-# Dry run — SYNTHETIC modeled cells, no Docker/Harbor. Exercises the whole
-# pipeline in seconds; the points are not measurements (data_source=synthetic).
-agentsysperf sweep run --dry-run --output-dir /tmp/agentsysperf_sweep
-
-# Real sweep with deterministic LLM replay (records served from a fixture).
-# Quotes the trial count and asks for confirmation; -y skips the prompt.
-agentsysperf sweep run \
-    --fixture /path/to/your/fixture.jsonl \
-    -d 0.25 -d 0.5 -d 1.0 -d 1.5 -d 2.0 -d 3.0
-
-# Same axes, driven programmatically (equivalent; see the script for the API):
-python examples/run_scaling_sweep_tb2.py --dry-run
-
-# Read the verdict it wrote (the sweep persists to the canonical store):
-python -c "
-from src.storage.sqlite_store import SQLiteResultStore
-s = SQLiteResultStore.open(read_only=True)
-sid = s.query_sweeps()[0]['sweep_id']
-v = s.query_verdicts(sid, analyzer_name='scaling')[0]
-print('verdict:', v['verdict'], '| confidence:', v['confidence'])
-print('knee:', v['evidence'].get('knee'))
-"
-```
-
-The sweep renders in **both** dashboards: the demo app's "Concurrency Sweep"
-page (Terminal-Bench / Tau-Bench sections) and the live dashboard.
-
-The `harbor` CLI sends usage telemetry by default. Every `harbor run` that
-AgentSysPerf launches (`sweep run` and the `harness/scripts/` drivers) sets
-`HARBOR_TELEMETRY=0` unless `HARBOR_TELEMETRY` is already set in your
-environment, so `export HARBOR_TELEMETRY=1` opts back in.
-
-The record/replay proxy can also be run standalone (record once, replay byte-identically):
-
-```bash
-python -m src.replay.proxy --mode replay --fixture <fixture.jsonl> --port 4001
-python -m src.replay.proxy --mode off --port 4001    # empty LLM responses; isolate orchestration
-```
-
-### SWE-Bench experiment (5-phase pipeline)
-
-The SWE-Bench adapter ships in core (`agentsysperf benchmarks list`) and runs
-SWE-bench code repair tasks through the 5-phase agentic pipeline. It classifies
-tool commands into pipeline phases:
-- **Admit**: environment bootstrap (Docker container setup)
-- **Retrieve**: `grep`, `find`, `cat`, `ls`, `tree` etc. (context gathering)
-- **Reason**: LLM inference calls
-- **Act**: `sed`, `patch`, `python`, `pip` etc. (code modification)
-- **Commit**: `git diff`, `COMPLETE_TASK`, patch submission (verification)
-
-Results are persisted to the unified store and visible in the demo dashboard
-under SWE-Bench → Agent Performance. The end-to-end EMON-instrumented driver for
-this experiment ships with the separate Intel-only agentsysperf-emon plugin.
-
-### Tau-Bench experiment (5-phase pipeline)
-
-The Tau-Bench adapter ships in core and runs Tau-Bench (tau2) customer-service
-scenarios through the 5-phase pipeline. Requires tau2 installed
-(`pip install tau2`). Its phase classification maps tau2's internal call
-structure:
-- **Admit**: session setup gap (environment + config initialization)
-- **Retrieve**: user simulator LLM calls (`generate_user_message`)
-- **Reason**: agent LLM inference calls (`agent_response`)
-- **Act**: tool execution via `Environment.get_response`
-- **Commit**: evaluation calls (`nl_assertion`, `review`)
-
-The adapter monkey-patches tau2 internals to capture per-call latencies,
-token counts, inference time, tool arguments, and response previews —
-matching the recording fidelity of the standalone upstream tau-bench runner.
-
-Results render in the demo dashboard under Tau-Bench → Agent Performance. The
-end-to-end EMON-instrumented driver for this experiment ships with the separate
-Intel-only agentsysperf-emon plugin.
-
-### Density-contention experiment (experiments/scaling/)
-
-Synthetic phase-mix agent workers with NUMA pinning under system-wide contention:
-
-```bash
-python -m experiments.scaling.run_experiment --quick     # fast smoke
-python -m experiments.scaling.run_experiment --full      # full density x mix x placement matrix
-```
-
-### Dashboards (Streamlit)
-
-```bash
-streamlit run demo_app.py       --server.port 7860 --server.address 0.0.0.0   # benchmark pages: Results, Phase, Hardware Analysis, Concurrency Sweep, Density Study, Langfuse, Grafana
-streamlit run live_dashboard.py --server.port 7861 --server.address 0.0.0.0   # runs real workloads on demand
-```
-
-**Pick these ports deliberately.** On a restricted lab network an inbound ACL
-can be port-specific: 7860/7861 were reachable from a client browser on the
-network this was developed on, while 8501 (Streamlit's default) was silently
-dropped at TCP handshake — a timeout, not a refusal, so it looks like the app is
-down when it is running and correctly bound to `0.0.0.0`. Confirm the bind before
-blaming the network:
-
-```bash
-ss -ltnp | grep 7860                  # expect 0.0.0.0:7860, not 127.0.0.1:7860
-curl -s -o /dev/null -w '%{http_code}\n' --noproxy '*' http://$(hostname -f):7860/
-```
-
-If a port is blocked, tunnel over SSH (port 22 is open) rather than hunting for
-another one:
-
-```bash
-ssh -fN -L 7860:localhost:7860 <user>@<host>   # then browse http://localhost:7860
-```
-
-Note `--noproxy '*'` above: where `$http_proxy` is set, a corporate proxy may
-return 403 for bare private-range addresses, which is a *separate* failure from
-the port ACL. Bypass the proxy when testing so the two are not confused.
-
-Both dashboards read the canonical store (`$AGENTSYSPERF_HOME/results.db`) through a
-shared data-access layer; service URLs are derived from the host (set
-`AGENTSYSPERF_HOST` to override). The two scaling experiments are distinct pages:
-
-- **Concurrency Sweep** — agents/vCPU saturation knee + bottleneck (ScalingAnalyzer,
-  SQLite `sweep_points`). Run a sweep above first.
-- **Density Study** — absolute agent count × NUMA × phase-mix
-  (`experiments/scaling/`, JSON `all_results.json`).
-
-### Migrating earlier runs into the unified store
-
-Storage was unified into a single canonical store at `$AGENTSYSPERF_HOME/results.db`
-(default `~/.agentsysperf`). Earlier runs lived as scattered per-directory
-`agentsysperf_results.db` + `measurement_records.json` files (e.g. under `docs/*`,
-`/tmp/agentsysperf_*`, or wherever you pointed `--output`). If you have earlier
-runs, consolidate them with the migration script.
-
-It is **safe by default**: dry-run unless `--apply`, reads every source
-**read-only** into a fresh store (md5-verifies originals are untouched), and
-refuses to touch `harness/results/`.
-
-```bash
-# 1. DRY-RUN — scan + report what would migrate, writes nothing.
-python scripts/migrate_to_unified_store.py                       # default: <repo>/docs
-python scripts/migrate_to_unified_store.py --source-root /path/to/your/runs
-
-# 2. APPLY — migrate into $AGENTSYSPERF_HOME (originals left byte-identical).
-python scripts/migrate_to_unified_store.py --source-root /path/to/your/runs --apply
-
-# 3. VERIFY — parity gate: store >= legacy per run.
-python scripts/verify_backfill_parity.py
-```
-
-Notes:
-- `run_id` is derived from each dir's basename (a leading `tb2_` is stripped),
-  matching the old sidecar DBs and the Grafana run_id labels — so dashboards and
-  Prometheus see the same ids.
-- Re-running is idempotent (no duplicate rows).
-- The migration **never deletes or modifies your original files** — it copies
-  into the new store. Your old dirs remain a fallback.
-- The legacy JSON/`/tmp` read paths in the dashboards are kept as a fallback;
-  nothing has flipped to store-only yet.
-
-### Tests
-
-```bash
-python -m pytest -q          # whole suite (analyzers, scaling, etc.)
-```
+`.github/workflows/ci.yml` runs the suite on Python 3.12 and 3.13, plus the ruff,
+bandit, pip-audit, helm, CLI-docs and public-safety gates, on pushes to `main`,
+`pre-rc/**` and `maint/**`, on pull requests and on demand. Where it runs is set by
+two repository Actions variables, not in the file: `CI_RUNS_ON` (runner labels as
+JSON, e.g. `["ubuntu-latest"]`) and `CI_PYTHON_IMAGE` (the image each job runs in,
+without its tag, e.g. `python`). A copy of the repository that sets no `CI_RUNS_ON`
+skips every job.
+
+## Migrating from 1.0.0
+
+2.0.0 succeeds both the public 1.0.0 (the single-host line) and the pre-release
+multinode builds some clusters ran. The *From* column says which line each row applies to.
+
+| From | Before | 2.0.0 |
+|---|---|---|
+| 1.0.0 | `from src.protocols import ...` | `from agentsysperf.protocols import ...`; the package is `src/agentsysperf` and there is no `src` shim |
+| 1.0.0 | `l3_perf` and `perfspect` could both run and time-slice the PMU | one PMU owner per run, chosen by the measurement profile (`--measurement-profile intel-deep` selects PerfSpect and is recorded on the run); `AGENTSYSPERF_PMU_OWNER` is accepted as an alias |
+| 1.0.0 | Harbor usage telemetry on | every `harbor run` the suite launches sets `HARBOR_TELEMETRY=0` unless you exported it |
+| 1.0.0 | 6 registered benchmarks | 4: `openclaw` and `tau_bench` are unregistered because they cannot score |
+| 1.0.0 | streamlit and plotly in core | the `dashboard` extra (and `dev`); torch and transformers stay in `inference` |
+| both | `agentsysperf sweep run` | `--dry-run` cells are stored as synthetic; `--emon` is a plugin hook that errors clearly when the plugin is absent |
+| 1.0.0 | `sweep run --attempts 1` by default, so no cell ran more agents at once than it had tasks | each cell's attempts are sized to its concurrency (`--waves`, 2 rounds of trials per slot by default); an `--attempts` that leaves a cell fewer trials than its concurrency is refused |
+| 1.0.0 | `sweep run` passed Harbor `--force-build`, so every trial built its task image inside the measured cell | each task's prebuilt image, pulled before the first cell; `--force-build` is opt-in and builds each task once first |
+| pre-release | `agentsysperf run` defaults `--max-turns 30 --timeout 420` | `--max-turns 200 --timeout 3600` (1.0.0's values); the toolkit presets pin their own |
+| pre-release | `--replay` with `-n` | `--replay` requires `--tasks` naming the recorded tasks, as in 1.0.0 |
+| pre-release | a fixture miss answered 503 and the client retried until its cap | a miss answers 400 and the trial fails at once (`fixture miss` in the log), as in 1.0.0 |
+| pre-release | `run --environment docker\|sandbox`, `AGENTSYSPERF_STREAM_BACKEND` | `--engine docker\|k8s-sandbox\|host` and `AGENTSYSPERF_ENGINE`; the old spellings are still accepted |
+| pre-release | `agentsysperf density ...`, `agentsysperf fleet ...`, the `agentsysperf-density` script | removed; the task-sized `run-streams` ladder on the `k8s-sandbox` engine is the concurrency path |
+| pre-release | EMON measurement, analyzer and profile in core; torch in core | EMON out of core (a separate plugin re-declares the `emon` entry points when installed); torch in the `inference` extra |

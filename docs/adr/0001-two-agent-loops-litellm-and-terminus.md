@@ -34,7 +34,7 @@ These have incompatible measurement requirements, which is the crux.
 
 ### 1. Single-host attribution → our own LiteLLM loop
 
-`src/agent_loops/litellm_terminal_loop.py`, driven by
+`src/agentsysperf/agent_loops/litellm_terminal_loop.py`, driven by
 `agentsysperf run` through the `AgentInvoker` Protocol.
 
 Grounded in `docs/methodology/DESIGN.md:427`, the "Option A" topology decision:
@@ -44,15 +44,14 @@ Grounded in `docs/methodology/DESIGN.md:427`, the "Option A" topology decision:
 > loop against AgentSysPerf's plugin contracts — a real, budgeted cost.**
 
 You cannot get per-turn phase spans out of a third-party agent that AgentSysPerf
-does not control. The loop is a port of AgentOptimizer's `react_terminal_loop.py`
-with `litellm.completion()` replacing `ExecutionEngine.generate_chat()`. Sync,
+does not control. The loop is a port of an external agent runtime's ReAct terminal loop
+with `litellm.completion()` replacing that runtime's chat-generation call. Sync,
 not async, because "hosted LLM latency dominates; async buys little here"
-(module docstring). Introduced by commit `a0c6d549`, "Phase 5B: LiteLLM-backed
-Terminal-Bench agent loop".
+(module docstring).
 
 ### 2. Concurrency sweeps → Harbor's container-per-agent path with terminus-2
 
-`src/sweep/harbor_sweep.py`, `harness/scripts/run_density_test.sh`.
+`src/agentsysperf/sweep/harbor_sweep.py`, `harness/scripts/run_density_test.sh`.
 
 The decisive argument, from `harbor_sweep.py:21-25` and the strongest statement
 of rationale anywhere in the repo:
@@ -64,9 +63,9 @@ of rationale anywhere in the repo:
 
 Two supporting reasons:
 
-- **Continuity with prior work.** "the same way the colleague's AWS study ran"
-  (`harbor_sweep.py:4-5`). `harness/results/density_test/` on Xeon 6787P used
-  `-a terminus-2`; keeping it makes GNR↔CWF curves comparable.
+- **Continuity with prior work.** An earlier cloud density study ran the same way
+  (`harbor_sweep.py:4-5`): its baseline datasets used `-a terminus-2`, so keeping the
+  agent keeps the curves from two platforms comparable.
 - **Deliberately coarser.** "Per-span hardware detail for in-container agents is
   out of scope here... this runner deliberately works at cell granularity, which
   is the right level for density/throughput/knee."
@@ -92,7 +91,7 @@ Two supporting reasons:
   replayed `"duration"` fields become real tmux waits (237 s for
   video-processing, 4162 s for path-tracing). The determinism this design
   depends on is absent.
-- Commit `a0c6d549` flagged the confound on day one and it was never addressed:
+- The commit that introduced the loop flagged the confound on day one and it was never addressed:
   "this fingerprint is local Python+shell with the LLM as a network blocking
   wait; **swap to local vLLM for representative on-Xeon workload
   measurement**." Measured 2026-07-31: `reason` is 48.8 % of wall time and is
@@ -108,7 +107,7 @@ concurrency level*, which is the precondition for a valid scaling measurement.
 Deterministic, no LLM, no network, $0. Verified on this host: reward 1.0,
 123.7 s/trial, of which `agent_execution` is 68.9 s (55.7 %) of real local CPU.
 
-**Explicit cost:** it breaks continuity with the GNR terminus-2 curve. Oracle
+**Explicit cost:** it breaks continuity with the earlier terminus-2 curve. Oracle
 numbers are a *harness-and-silicon* measurement; terminus-2 numbers are an
 *agent-and-silicon* measurement. Do not plot them on one axis. `REPLAY=1`
 restores the terminus-2 path when comparability matters more than determinism.
@@ -118,10 +117,9 @@ restores the terminus-2 path when comparability matters more than determinism.
 | Path | Agent | Granularity | Comparable to |
 |---|---|---|---|
 | `agentsysperf run` | LiteLLM (ours) | per-span, 4 phases | itself only |
-| `harbor_sweep.py` | terminus-2 | per-cell | GNR `density_test` |
-| `run_density_test.sh` (GNR) | terminus-2 | per-cell | `harbor_sweep.py` |
-| `run_density_test_cwf.sh` | oracle (or terminus-2 via `REPLAY=1`) | per-cell | itself; GNR only under `REPLAY=1` |
-| `agentic-benchmark-4/scripts/` (external) | terminus-2 | own tree | GNR, informally |
+| `harbor_sweep.py` | terminus-2 | per-cell | the earlier `density_test` baselines |
+| `run_density_test.sh` | terminus-2 | per-cell | `harbor_sweep.py` |
+| `run_density_test_cwf.sh` | oracle (or terminus-2 via `REPLAY=1`) | per-cell | itself; the earlier baselines only under `REPLAY=1` |
 
 ## Rule going forward
 

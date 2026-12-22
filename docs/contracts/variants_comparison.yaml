@@ -141,8 +141,7 @@ comparison:
     # ------------------------------------------------------------------------
     - name: gpu_baseline
       description: |
-        H200 GPU + small CPU control plane. The "what if we just throw GPUs
-        at it" comparison point.
+        H200 GPU + small CPU control plane. The GPU-heavy comparison point.
 
       gateway:
         plugin: envoy

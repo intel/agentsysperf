@@ -1,0 +1,72 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# Pushgateway for agentsysperf metrics, scraped by the toolkit's kube-prometheus-stack
+# (its Prometheus selects ServiceMonitors labelled release=observability in any
+# namespace), so the toolkit Grafana shows them next to node-exporter/cAdvisor.
+#
+#   kubectl apply -f deploy/observability/pushgateway.yaml
+#   kubectl -n agent-sysperf port-forward svc/asp-pushgateway 9091:9091 &
+#   .venv/bin/python scripts/push_to_prometheus.py --from-store --run-id <id> \
+#       --pushgateway http://localhost:9091
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: asp-pushgateway
+  namespace: agent-sysperf
+  labels: { app: asp-pushgateway }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: asp-pushgateway } }
+  template:
+    metadata:
+      labels: { app: asp-pushgateway }
+    spec:
+      # Pod Security "restricted": the image's own nobody user, no privileges.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: pushgateway
+          image: docker.io/prom/pushgateway:v1.9.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          ports: [{ name: http, containerPort: 9091 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: 9091 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: asp-pushgateway
+  namespace: agent-sysperf
+  labels: { app: asp-pushgateway }
+spec:
+  selector: { app: asp-pushgateway }
+  ports: [{ name: http, port: 9091, targetPort: 9091 }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: asp-pushgateway
+  namespace: agent-sysperf
+  labels: { release: observability }
+spec:
+  selector: { matchLabels: { app: asp-pushgateway } }
+  endpoints:
+    # honorLabels keeps the pushed run_id/workload/job labels instead of
+    # overwriting them with the scrape target's.
+    - port: http
+      interval: 15s
+      honorLabels: true

@@ -1,12 +1,20 @@
-# Plugin Development Guide — AgentSysPerf 1.0
+# Plugin Development Guide — AgentSysPerf 2.0
 
-AgentSysPerf is pluggable. External developers can ship benchmarks, measurements, analyzers, and optimization profiles without forking. This guide covers the entry-point system, plugin registration, and template examples.
+AgentSysPerf is pluggable. External developers can ship benchmarks, measurements,
+analyzers, optimization profiles, agent invokers and execution engines without forking.
+This guide covers the entry-point system, plugin registration, and template examples.
 
-Every snippet below is written against `src/protocols.py`, the source of truth for the contracts. In the 1.0 releases the package is imported as `src` (`from src.protocols import ...`).
+Every snippet below is written against `src/agentsysperf/protocols.py`, the source of
+truth for the contracts, and is executed by the test suite
+(`src/agentsysperf/test_plugin_docs.py`), so what you copy from here runs. The import
+package is `agentsysperf` (`from agentsysperf.protocols import ...`). The 1.0 line was
+imported as `src`; there is no `src` shim in 2.0, so a 1.0 plugin changes its imports and
+nothing else.
 
 ## Plugin Architecture Overview
 
-AgentSysPerf uses **Python entry points** for automatic plugin discovery. When you run `agentsysperf list`, the CLI enumerates every registered plugin across these groups:
+AgentSysPerf uses **Python entry points** for automatic plugin discovery. When you run
+`agentsysperf list`, the CLI enumerates every registered plugin across these groups:
 
 ```text
 agentsysperf.benchmarks              # BenchmarkAdapter implementations
@@ -14,16 +22,23 @@ agentsysperf.measurements            # Measurement implementations
 agentsysperf.analyzers               # Analyzer implementations
 agentsysperf.optimization_profiles   # OptimizationProfilePlugin implementations
 agentsysperf.hardware_telemetry      # HardwareTelemetryPlugin implementations
+agentsysperf.agent_invokers          # AgentInvoker classes (which agent drives a run)
 agentsysperf.result_stores           # ResultStore implementations
 agentsysperf.report_generators       # ReportGenerator implementations
+agentsysperf.engines                 # Engine implementations (where a task's commands run)
 ```
 
 **No fork required.** Your package just needs:
-1. A class implementing one of the Protocols (defined in `src/protocols.py`)
+1. A class implementing one of the Protocols (defined in `src/agentsysperf/protocols.py`;
+   engines in `src/agentsysperf/engines/__init__.py`)
 2. An entry-point registration in `pyproject.toml`
 3. A `pip install` of your package into the same venv
 
-Discovery instantiates each plugin class with **no arguments** (`cls()`), so a plugin's `__init__` must not require any. Result stores are the exception: they are built with their `open()` classmethod.
+Discovery instantiates each plugin class with **no arguments** (`cls()`), so a plugin's
+`__init__` must not require any. Two exceptions: result stores are built with their
+`open()` classmethod, and agent invokers are registered as **classes** and constructed by
+the runner with a model and a turn limit, because silently picking a model is how a run
+comes to name the wrong one.
 
 ---
 
@@ -32,7 +47,7 @@ Discovery instantiates each plugin class with **no arguments** (`cls()`), so a p
 ### Step 1: Understand the Analyzer Protocol
 
 ```python
-from src.protocols import AnalysisResult
+from agentsysperf.protocols import AnalysisResult
 
 
 class MyAnalyzer:
@@ -100,7 +115,7 @@ name = "my-agentsysperf-plugin"
 version = "0.1.0"
 description = "My custom analyzer for AgentSysPerf"
 dependencies = [
-    "agentsysperf>=1.0",
+    "agentsysperf>=2.0.0rc1",
 ]
 
 [project.entry-points."agentsysperf.analyzers"]
@@ -132,7 +147,7 @@ snippet names its file.
 
 from typing import Dict, Iterable, Optional, Sequence
 
-from src.protocols import AnalysisContext, AnalysisResult, MeasurementRecord
+from agentsysperf.protocols import AnalysisContext, AnalysisResult, MeasurementRecord
 
 
 class MyAnalyzer:
@@ -206,8 +221,10 @@ which analyzers select on), and four lifecycle methods. AgentSysPerf creates
 one instance per run and calls them in this order:
 
 1. `start(*, run_id, output_dir)` once, when the run begins;
-2. `observe_span(*, span_id, kind, node_id)` when each span opens;
-3. `finalize_span(span_id)` when that span closes; it returns the span's records;
+2. `observe_span(*, span_id, kind, node_id)` when each span opens, before its start
+   is stamped;
+3. `finalize_span(span_id)` when that span closes, after its end is stamped; it
+   returns the span's records;
 4. `stop()` once, at the end of the run; it returns any run-wide records.
 
 ```python
@@ -217,7 +234,7 @@ one instance per run and calls them in this order:
 from pathlib import Path
 from typing import Any, Dict, Iterable
 
-from src.protocols import MeasurementRecord
+from agentsysperf.protocols import MeasurementRecord
 
 
 class MyMeasurement:
@@ -271,7 +288,16 @@ class MyMeasurement:
 my_measurement = "my_pkg.my_measurement:MyMeasurement"
 ```
 
-**Integration:** Once registered, your measurement will fire on every run (if the system has access to the required resources). Benchmark results will include records in your `layer`.
+**Integration:** once registered, your measurement fires on every run whose measurement
+profile includes it (a run with no `--measurement-profile` collects every discovered
+layer), if the host has access to the resources it needs. Two optional class attributes
+tell the runner how to treat it: `pmu_exclusive = True` for a layer that programs the
+hardware PMU (at most one such layer runs per run; the others stand down with a stated
+reason), and `node_scoped = True` for a layer whose numbers describe the whole node
+rather than one span (its records should carry `concurrent_spans`, so a reader never
+divides one node's figure among N tasks). A probe that cannot work on this host should
+record *why* it emitted nothing (see `skip_reason` on the built-in probes) rather than
+raise: every discovered layer runs by default, so an unconfigured probe must be inert.
 
 ---
 
@@ -283,7 +309,7 @@ my_measurement = "my_pkg.my_measurement:MyMeasurement"
 
 from typing import Any, Callable, Dict, Iterable, Optional, Sequence
 
-from src.protocols import AgentInvoker, TaskResult, TaskSpec
+from agentsysperf.protocols import AgentInvoker, TaskResult, TaskSpec
 
 _TASKS = [
     TaskSpec(
@@ -381,15 +407,16 @@ my_benchmark = "my_pkg.my_benchmark:MyBenchmark"
 ```
 
 **Integration:** a registered adapter is listed by `agentsysperf benchmarks list`.
-`agentsysperf run` drives only the built-in `synthetic_cpu` and `terminal-bench`
-adapters today, so drive yours from Python, the way the runner does. Open the
-measurement span around `run_task`, not around `agent_invoker.invoke`:
+`agentsysperf run -b` drives the built-in `terminal-bench`, `swe-bench` and
+`synthetic_cpu` adapters today, so drive yours from Python, the way the runner does.
+Open the measurement span around `run_task`, not around `agent_invoker.invoke`: the span
+is the unit of attribution, and the adapter's own setup and grading belong inside it.
 
 ```python
 # run_my_benchmark.py
-from src.measurements.l1_subspan import L1SubSpanMeasurement
-from src.runner import RunContext, track_span
-from src.testing.noop_invoker import NoOpAgentInvoker  # stand-in; use your AgentInvoker
+from agentsysperf.measurements.l1_subspan import L1SubSpanMeasurement
+from agentsysperf.runner import RunContext, track_span
+from agentsysperf.testing.noop_invoker import NoOpAgentInvoker  # stand-in; use your AgentInvoker
 
 from my_pkg.my_benchmark import MyBenchmark
 
@@ -397,7 +424,7 @@ adapter = MyBenchmark()
 invoker = NoOpAgentInvoker()
 
 # Add more Measurement instances here, or every installed one with
-# list(src.protocols.discover_measurements().values()).
+# list(agentsysperf.protocols.discover_measurements().values()).
 with RunContext(measurements=[L1SubSpanMeasurement()]) as ctx:
     for task in adapter.list_tasks(limit=2):
         with track_span(ctx, f"{ctx.run_id}::{task.id}", kind="my_benchmark", node_id=task.id):
@@ -408,9 +435,78 @@ adapter.teardown()
 print(len(ctx.records), "measurement records in", ctx.output_dir)
 ```
 
+A scored adapter should read its verdict from the benchmark's own verifier, never from
+the agent's self-report and never from a process exit code alone: the built-in
+Terminal-Bench adapter reads Harbor's reward file and reports `reward=None` when there is
+none. An adapter that cannot score should say so (`extra={"unscored": True}`) rather than
+return a plausible number; the two shipped adapters that cannot score are deliberately
+not registered, because a discoverable benchmark that cannot produce a verdict is a trap.
+
 ---
 
-### 4. Writing an Optimization Profile
+### 4. Writing an Agent Invoker
+
+An agent invoker is the agent under measurement, wrapped so an adapter can drive it
+without knowing which framework it is. It is one method, `invoke`, plus a class
+attribute `execution_locus` that says where the agent's loop runs: `"driver"` (in the
+AgentSysPerf process, so its CPU is on this host and the reason/act phase breakdown is
+available) or `"pod"` (inside the task container, where reason and act collapse into one
+span). Rows from the two are not comparable, which is why it is declared, not inferred,
+and recorded on every run.
+
+```python
+# my_pkg/my_agent.py
+"""MyAgent — the simplest possible agent: it answers with a fixed plan."""
+
+from typing import Any, Mapping, Optional
+
+
+class MyAgent:
+    """One `invoke` per task; the adapter scores whatever it returns."""
+
+    name = "my_agent"              # the entry-point name
+    execution_locus = "driver"     # the loop runs in this process
+
+    def __init__(self, *, model: str = "", max_turns: int = 1) -> None:
+        # The runner constructs the class it discovered, passing the run's model
+        # and turn limit. Both must be optional: discovery also instantiates it bare.
+        self.model = model
+        self.max_turns = max_turns
+
+    def invoke(
+        self,
+        instruction: str,
+        *,
+        environment: Any = None,
+        metadata: Optional[Mapping[str, Any]] = None,
+        session_hint: Optional[str] = None,
+        run_context: Any = None,
+    ) -> Any:
+        """Return whatever the agent produced; the adapter interprets it.
+
+        `environment` is the task's execution environment (exec commands through
+        it), `run_context` the run's RunContext (open sub-spans for your turns with
+        `track_span(run_context, ...)`), `session_hint` an opaque id for runtimes
+        that support session affinity. All optional: an agent that uses none of
+        them simply ignores them.
+        """
+        return {"final_message": f"success: {instruction}", "turns": []}
+```
+
+```toml
+[project.entry-points."agentsysperf.agent_invokers"]
+my_agent = "my_pkg.my_agent:MyAgent"
+```
+
+`agentsysperf agents list` shows it with its locus, and `agentsysperf run --agent my_agent`
+selects it. Return an object with a `turns` sequence to get a per-turn trace for free:
+the adapter builds step traces from it at that boundary, reading `prompt_tokens`,
+`completion_tokens`, `generation_ms` and `error` with defaults, so an agent with no turn
+concept returns none and simply gets no trace.
+
+---
+
+### 5. Writing an Optimization Profile
 
 A profile has a `name`, an `is_baseline` flag (True only for `base`), and two
 methods. `apply()` projects the profile onto a SUT configuration and returns
@@ -424,7 +520,7 @@ returns the engagement verdict.
 
 from typing import Any, Dict
 
-from src.protocols import HardwareTelemetryPlugin
+from agentsysperf.protocols import HardwareTelemetryPlugin
 
 
 class MyProfile:
@@ -477,9 +573,22 @@ class MyProfile:
 my_profile = "my_pkg.my_profile:MyProfile"
 ```
 
-**Integrity principle:** "Measured not assumed." Every claim (`name="my_profile"` keeps memory node-local) must be verified by `verify_engaged()` reading actual counters. If a counter is not advertised by telemetry, raise an error (abort-don't-degrade).
+**Integrity principle:** "Measured not assumed." Every claim (`name="my_profile"` keeps
+memory node-local) must be verified by `verify_engaged()` reading actual counters. If a
+counter is not advertised by telemetry, raise an error (abort-don't-degrade).
 
-`agentsysperf run` does not apply or verify profiles yet; `examples/run_profile_verify.py` exercises `verify_engaged()` against the installed telemetry.
+`agentsysperf run` does not apply or verify profiles yet; `examples/run_profile_verify.py`
+exercises `verify_engaged()` against the installed telemetry.
+
+---
+
+### 6. Writing an Execution Engine
+
+An engine names where a task's commands run (a container runtime, a pod, a VM) and, for
+`run-streams`, the admission, preflight and cleanup gates for them. It is a class with
+`name`, `commands`, `options` and one method, `bind(ctx) -> EngineBinding`, registered
+on `agentsysperf.engines`. The contract, the selection rules and a complete worked
+example with its test are in [`ENGINES.md`](ENGINES.md) §6; they are not repeated here.
 
 ---
 
@@ -509,13 +618,18 @@ pip show -f my_agentsysperf_plugin
 
 ### Error isolation
 
-A plugin that crashes on import is **logged and skipped**, not raised. This allows third-party plugins to fail without breaking the CLI.
+A plugin that crashes on import is **logged and skipped**, not raised. This allows
+third-party plugins to fail without breaking the CLI.
 
 ```
 AgentSysPerf could not load agentsysperf.analyzers plugin 'my_analyzer' — skipping
 Traceback (most recent call last):
   ...
 ```
+
+Engines are the one exception when *selected*: `agentsysperf list` skips a broken engine
+with a warning, but `agentsysperf run --engine broken` is an error (exit 2), because
+running tasks on the default engine instead would measure the wrong thing.
 
 ---
 
@@ -526,7 +640,7 @@ Traceback (most recent call last):
 ```python
 # tests/test_my_analyzer.py
 
-from src.protocols import MeasurementRecord
+from agentsysperf.protocols import MeasurementRecord
 from my_pkg.my_analyzer import MyAnalyzer
 
 
@@ -568,19 +682,24 @@ grep my_analyzer report.md
 
 ## Protocol Contracts
 
-All Protocols are **SemVer-stable as of 0.1.0**. Signatures will not break at MINOR versions. Adding optional fields is allowed; removing or retyping required ones is not.
+The Protocols are **SemVer-stable within 2.x**: signatures will not break at MINOR
+versions. Adding optional fields is allowed; removing or retyping required ones is not.
 
 ### Classes & Required Methods
 
 | Protocol | Module | Required Attributes | Required Methods |
 |----------|--------|----------------------|------------------|
-| `Analyzer` | `src.protocols` | `name: str`, `input_layers: frozenset` | `analyze(records, *, context=None)` |
-| `Measurement` | `src.protocols` | `name: str`, `layer: str` | `start(*, run_id, output_dir)`, `observe_span(*, span_id, kind, node_id)`, `finalize_span(span_id)`, `stop()` |
-| `BenchmarkAdapter` | `src.protocols` | `name: str`, `version: str` | `list_tasks(*, include=None, exclude=None, limit=None)`, `run_task(task, *, agent_invoker, on_step=None)`, `teardown()` |
-| `OptimizationProfilePlugin` | `src.protocols` | `name: str`, `is_baseline: bool` | `apply(*, sut_config)`, `verify_engaged(*, telemetry, run_id, warmup_done=True)` |
-| `HardwareTelemetryPlugin` | `src.protocols` | `name: str`, `available_events: frozenset` | `read_counters(events, *, window_s=1.0, target=None)` |
+| `Analyzer` | `agentsysperf.protocols` | `name: str`, `input_layers: frozenset` | `analyze(records, *, context=None)` |
+| `Measurement` | `agentsysperf.protocols` | `name: str`, `layer: str` | `start(*, run_id, output_dir)`, `observe_span(*, span_id, kind, node_id)`, `finalize_span(span_id)`, `stop()` |
+| `BenchmarkAdapter` | `agentsysperf.protocols` | `name: str`, `version: str` | `list_tasks(*, include=None, exclude=None, limit=None)`, `run_task(task, *, agent_invoker, on_step=None)`, `teardown()` |
+| `AgentInvoker` | `agentsysperf.protocols` | `execution_locus: str` | `invoke(instruction, *, environment=None, metadata=None, session_hint=None, run_context=None)` |
+| `OptimizationProfilePlugin` | `agentsysperf.protocols` | `name: str`, `is_baseline: bool` | `apply(*, sut_config)`, `verify_engaged(*, telemetry, run_id, warmup_done=True)` |
+| `HardwareTelemetryPlugin` | `agentsysperf.protocols` | `name: str`, `available_events: frozenset` | `read_counters(events, *, window_s=1.0, target=None)` |
+| `Engine` | `agentsysperf.engines` | `name: str`, `commands: tuple`, `options: tuple` | `bind(ctx)` |
 
-See `src/protocols.py` for full signatures, including `AgentInvoker`, `ResultStore` and `ReportGenerator`.
+See `src/agentsysperf/protocols.py` for full signatures, including `ResultStore` and
+`ReportGenerator`, and `src/agentsysperf/engines/__init__.py` for `Engine`,
+`EngineContext` and `EngineBinding`.
 
 ---
 
@@ -588,21 +707,33 @@ See `src/protocols.py` for full signatures, including `AgentInvoker`, `ResultSto
 
 ### ✓ Do
 
-- **Read the input layers you declare.** If `input_layers = frozenset(["l3"])`, filter on it: `analyze()` receives all of a run's records, so skip layers you did not declare.
+- **Read the input layers you declare.** If `input_layers = frozenset(["l3"])`, filter on
+  it: `analyze()` receives all of a run's records, so skip layers you did not declare.
 - **Return early if layers are missing.** Don't raise; yield no result.
-- **Set `analyzer_name=self.name` on every `AnalysisResult`.** The store keys verdicts by run, span and analyzer name, and the report's Analyzer column shows it.
+- **Set `analyzer_name=self.name` on every `AnalysisResult`.** The store keys verdicts by
+  run, span and analyzer name, and the report's Analyzer column shows it.
 - **Make analyzers stateless.** `analyze()` should be a pure function; no side effects.
-- **Measure, don't assume.** In `verify_engaged()`, actually read counters; don't assume config took effect.
-- **Use sensible confidence scores.** 0.9+ = very confident; 0.5–0.7 = boundary case; 0.3–0.5 = uncertain.
-- **Link to references.** Document thresholds and rationale in docstrings (e.g., "LLC miss > 10M/s based on Yasin 2014").
+- **Measure, don't assume.** In `verify_engaged()`, actually read counters; don't assume
+  config took effect.
+- **Record absence as absence.** A probe that could not measure emits no record and
+  names its reason; never a zero.
+- **Use sensible confidence scores.** 0.9+ = very confident; 0.5–0.7 = boundary case;
+  0.3–0.5 = uncertain.
+- **Link to references.** Document thresholds and rationale in docstrings (e.g., "LLC miss
+  > 10M/s based on Yasin 2014").
 
 ### ✗ Don't
 
 - **Don't raise in `analyze()`.** Yield empty or low-confidence verdict instead.
 - **Don't assume all layers are present.** Defensive code: check before accessing.
-- **Don't hardcode paths or system commands** without fallback; use `src.platform` for portability.
-- **Don't store mutable state in Analyzer.** Each call to `analyze()` should be independent.
-- **Don't forget to register in `pyproject.toml`.** Entry points are the discovery mechanism.
+- **Don't hardcode paths or system commands** without fallback; use
+  `agentsysperf.platform` for portability.
+- **Don't store mutable state in Analyzer.** Each call to `analyze()` should be
+  independent.
+- **Don't carry secrets on an engine's environment factory.** It is pickled into every
+  `run-streams` worker; read secrets from the environment inside the worker.
+- **Don't forget to register in `pyproject.toml`.** Entry points are the discovery
+  mechanism.
 
 ---
 
@@ -617,7 +748,7 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable
 
-from src.protocols import MeasurementRecord
+from agentsysperf.protocols import MeasurementRecord
 
 
 class LatencyMeasurement:
@@ -650,7 +781,7 @@ class LatencyMeasurement:
 **my_pkg/latency_analyzer.py:**
 ```python
 # my_pkg/latency_analyzer.py
-from src.protocols import AnalysisResult
+from agentsysperf.protocols import AnalysisResult
 
 
 class LatencyAnalyzer:
@@ -692,30 +823,39 @@ latency_anomaly = "my_pkg.latency_analyzer:LatencyAnalyzer"
 **"My plugin doesn't appear in `agentsysperf list`"**
 
 1. Check `pip list | grep my_pkg` — is it installed?
-2. Run `python -c "from my_pkg import MyAnalyzer; print(MyAnalyzer.name)"` — does it import?
-3. Check `pyproject.toml` entry-point group name — is it exactly `agentsysperf.analyzers` (for analyzers)?
-4. Re-run `pip install -e .` after editing `pyproject.toml`.
+2. Run `python -c "from my_pkg import MyAnalyzer; print(MyAnalyzer.name)"` — does it
+   import?
+3. Check `pyproject.toml` entry-point group name — is it exactly `agentsysperf.analyzers`
+   (for analyzers)?
+4. Re-run `pip install -e .` after editing `pyproject.toml`. An editable install whose
+   metadata predates a new entry point is the usual cause of a plugin that imports fine
+   and is never discovered.
 
 **"Plugin loads but analyze() returns nothing"**
 
-1. Check `input_layers` — does your span have those layers? Run `agentsysperf db show <run_id>` to verify.
+1. Check `input_layers` — does your span have those layers? Run `agentsysperf db show
+   <run_id>`: its last line counts the stored records per layer.
 2. Check if-conditions in `analyze()` — are they too restrictive? Add debug logging.
 3. Run with `-v` (verbose) to see INFO-level diagnostics.
 
 **"verify_engaged() never reports engaged"**
 
 1. Ensure the profile actually applied (check `/proc`, `/sys`, or system commands).
-2. Verify telemetry has access to the counter you're reading. Some counters need root or `perf_event_paranoid <= 1`.
+2. Verify telemetry has access to the counter you're reading. Some counters need root or
+   `perf_event_paranoid <= 1`.
 3. Log the `counters` and `failures` it returns to see what values were actually read.
 
 ---
 
 ## References
 
-- **Protocols:** `src/protocols.py` (canonical source)
+- **Protocols:** `src/agentsysperf/protocols.py` (canonical source); engines in
+  `src/agentsysperf/engines/__init__.py`
 - **Design rationale:** `docs/methodology/DESIGN.md`
 - **Reference implementations:**
-  - Analyzer: `src/analyzers/cpu_bound.py`
-  - Measurement: `src/measurements/l1_subspan/`
-  - Benchmark: `src/benchmarks/synthetic_cpu/`
+  - Analyzer: `src/agentsysperf/analyzers/cpu_bound.py`
+  - Measurement: `src/agentsysperf/measurements/l1_subspan/`
+  - Benchmark: `src/agentsysperf/benchmarks/synthetic_cpu/`
+  - Agent invoker: `src/agentsysperf/agent_loops/litellm_invoker.py`
+  - Engine: `src/agentsysperf/engines/builtin.py`
 - **Integrity principles:** README, *Integrity principles*

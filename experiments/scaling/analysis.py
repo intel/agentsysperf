@@ -350,7 +350,7 @@ def _load_tma_from_emon(summaries: List[ConfigSummary]) -> Optional[List[Dict[st
                         "phase_mix": s.phase_mix,
                         **metrics,
                     })
-        except Exception:
+        except Exception:  # a config without a readable summary gets no TMA row  # nosec B112
             continue
 
     return tma_data if tma_data else None

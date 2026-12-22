@@ -10,7 +10,7 @@
 """
 OpenAI-compatible record/replay proxy for deterministic agentic benchmarks.
 
-Extracted from agentic-benchmark-4 for local use. Eliminates LLM variance
+Extracted from an earlier AWS-based harness for local use. Eliminates LLM variance
 when characterizing CPU behavior under agentic workloads.
 
 Modes:
@@ -82,7 +82,7 @@ _CANON_STRIPS = [
     # A canonicalization TOKEN hashed into trial_key, not a path on this host.
     # Must stay the literal "/tmp/[TMP]": rooting it at tempfile.gettempdir()
     # would change every trial_key under a non-default TMPDIR and miss every
-    # fixture lookup. See src/replay/proxy.py for the full note.
+    # fixture lookup. See src/agentsysperf/replay/proxy.py for the full note.
     # hashed token, not a path
     (re.compile(r'/tmp/tmp[A-Za-z0-9_]+'), '/tmp/[TMP]'),  # nosec B108
 ]
@@ -300,9 +300,9 @@ def main():
     p = argparse.ArgumentParser(description='AgentSysPerf replay proxy')
     p.add_argument('--mode', choices=['off', 'replay', 'record'], default='off')
     p.add_argument('--port', type=int, default=4001)
-    # See src/replay/proxy.py: containerized agents reach this over the docker
-    # bridge gateway, which a loopback bind does not answer. Fixtures only, no
-    # credentials. Pass --host 127.0.0.1 for host-only agent runs.
+    # See src/agentsysperf/replay/proxy.py: containerized agents reach this over the docker
+    # bridge gateway, which a loopback bind does not answer. Replay serves fixtures
+    # only; record mode relays to the live upstream, so it binds loopback only.
     # container agents dial the bridge gateway
     p.add_argument('--host', default='0.0.0.0')  # nosec B104
     p.add_argument('--fixture', type=Path, default=None)
@@ -313,6 +313,9 @@ def main():
                    help='Serve responses from this specific fixture trial key '
                         '(ignores prompt hash matching). Use for flexible replay.')
     args = p.parse_args()
+    if args.mode == 'record' and args.host not in ('127.0.0.1', '::1', 'localhost'):
+        p.error('--mode record relays to the live upstream, so it binds loopback only '
+                f'(got --host {args.host}; use 127.0.0.1)')
 
     _MODE = args.mode
     _UPSTREAM_URL = args.upstream.rstrip('/')

@@ -1,0 +1,299 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AgentSysPerf Architecture",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "primary-path",
+        "label": "One task, end to end",
+        "focus": [
+          "driver",
+          "agent_runtime",
+          "sandbox_router",
+          "sandbox_pod",
+          "results_store",
+          "dashboard"
+        ],
+        "note": "Follow one task from the CLI through the reason/act loop to a persisted, viewable result."
+      },
+      {
+        "id": "two-trust-boundaries",
+        "label": "Two different cluster boundaries",
+        "focus": [
+          "driver",
+          "kubernetes_api",
+          "cluster_profile",
+          "sandbox_router",
+          "sandbox_pod"
+        ],
+        "note": "The benchmark path creates ephemeral Sandboxes narrowly; the cluster profile, applied by the operator, changes cluster-wide objects."
+      },
+      {
+        "id": "plugins-and-externals",
+        "label": "Plugins and third parties",
+        "focus": [
+          "measurements",
+          "analyzers",
+          "llm_provider",
+          "harbor"
+        ],
+        "note": "What is pluggable inside the repo, and what is genuinely outside it."
+      }
+    ],
+    "output": "docs/diagrams/agentsysperf_architecture.html"
+  },
+  "layout": {
+    "mode": "grid",
+    "cols": 6,
+    "gapX": 60,
+    "gapY": 70,
+    "cellW": 150,
+    "cellH": 62
+  },
+  "components": [
+    {
+      "id": "kubernetes_api",
+      "type": "cloud",
+      "label": "Kubernetes API",
+      "sublabel": "control plane",
+      "tag": "RBAC ServiceAccount",
+      "row": 2,
+      "col": 0
+    },
+    {
+      "id": "harbor",
+      "type": "external",
+      "label": "Harbor",
+      "sublabel": "defs + Verifier",
+      "tag": "pip dependency",
+      "row": 0,
+      "col": 0
+    },
+    {
+      "id": "llm_provider",
+      "type": "external",
+      "label": "LLM Provider",
+      "sublabel": "via LiteLLM",
+      "tag": "third-party, holds credentials",
+      "row": 0,
+      "col": 1
+    },
+    {
+      "id": "driver",
+      "type": "backend",
+      "label": "Driver",
+      "sublabel": "run / run-streams",
+      "tag": "one process",
+      "row": 1,
+      "col": 0
+    },
+    {
+      "id": "agent_runtime",
+      "type": "backend",
+      "label": "Agent Runtime",
+      "sublabel": "reason, act loop",
+      "tag": "same process as Driver",
+      "row": 1,
+      "col": 1
+    },
+    {
+      "id": "sandbox_router",
+      "type": "security",
+      "label": "Sandbox Router",
+      "sublabel": "bearer token",
+      "tag": "shared cluster infra",
+      "row": 1,
+      "col": 2
+    },
+    {
+      "id": "sandbox_pod",
+      "type": "cloud",
+      "label": "Sandbox Pod",
+      "sublabel": "task container",
+      "tag": "no persistent credentials",
+      "row": 1,
+      "col": 3
+    },
+    {
+      "id": "results_store",
+      "type": "database",
+      "label": "Results Store",
+      "sublabel": "SQLite or PostgreSQL",
+      "tag": "local file or shared server",
+      "row": 1,
+      "col": 4
+    },
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "label": "Multinode Dashboard",
+      "sublabel": "Streamlit UI",
+      "tag": "separate process or pod",
+      "row": 1,
+      "col": 5
+    },
+    {
+      "id": "cluster_profile",
+      "type": "backend",
+      "label": "Cluster Profile",
+      "sublabel": "deploy/cluster/apply.sh",
+      "tag": "operator-run, wider RBAC",
+      "row": 2,
+      "col": 1
+    },
+    {
+      "id": "measurements",
+      "type": "backend",
+      "label": "Measurement Plugins",
+      "sublabel": "in-process spans",
+      "tag": "in-process, entry points",
+      "row": 2,
+      "col": 3
+    },
+    {
+      "id": "analyzers",
+      "type": "backend",
+      "label": "Analyzer Plugins",
+      "sublabel": "post-hoc verdicts",
+      "tag": "post-hoc, entry points",
+      "row": 2,
+      "col": 4
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Kubernetes: agent-sandbox-system (data plane)",
+      "wraps": [
+        "sandbox_router",
+        "sandbox_pod"
+      ],
+      "pad": 16
+    }
+  ],
+  "connections": [
+    {
+      "from": "driver",
+      "to": "agent_runtime",
+      "label": "invoke, per task",
+      "variant": "emphasis"
+    },
+    {
+      "from": "agent_runtime",
+      "to": "sandbox_router",
+      "label": "shell command",
+      "variant": "emphasis"
+    },
+    {
+      "from": "sandbox_router",
+      "to": "sandbox_pod",
+      "label": "proxied exec",
+      "variant": "emphasis"
+    },
+    {
+      "from": "driver",
+      "to": "results_store",
+      "label": "persist run + task result",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "bottom",
+      "via": [
+        [
+          100,
+          310
+        ],
+        [
+          940,
+          310
+        ]
+      ]
+    },
+    {
+      "from": "results_store",
+      "to": "dashboard",
+      "label": "read (no restart)",
+      "variant": "emphasis",
+      "labelDy": -24
+    },
+    {
+      "from": "agent_runtime",
+      "to": "llm_provider",
+      "label": "completion",
+      "variant": "dashed"
+    },
+    {
+      "from": "driver",
+      "to": "kubernetes_api",
+      "label": "claim / create Sandbox",
+      "variant": "default",
+      "labelDx": 90,
+      "labelDy": 24
+    },
+    {
+      "from": "driver",
+      "to": "harbor",
+      "label": "task defs, verifier",
+      "variant": "dashed"
+    },
+    {
+      "from": "measurements",
+      "to": "results_store",
+      "label": "spans, provision facts",
+      "variant": "dashed"
+    },
+    {
+      "from": "analyzers",
+      "to": "results_store",
+      "label": "verdicts",
+      "variant": "dashed"
+    },
+    {
+      "from": "cluster_profile",
+      "to": "kubernetes_api",
+      "label": "cluster reconfiguration",
+      "variant": "security",
+      "labelDy": -24
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two entry points, one runtime",
+      "items": [
+        "run drives tasks serially, one at a time, in this one process",
+        "run-streams fans out N worker processes; each one runs this same Driver -> Agent Runtime path for one task",
+        "Neither path reimplements the loop \u2014 there is one runtime, invoked once or many times",
+        "On a cluster the same Driver runs as a Kubernetes Job from deploy/chart, reading where to run from the toolkit's asp-cluster-env contract"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Two different trust boundaries to the cluster",
+      "items": [
+        "The Driver's ServiceAccount only creates/claims ephemeral Sandbox resources \u2014 narrow, per-task, self-cleaning",
+        "deploy/cluster/apply.sh, run by the operator once per cluster, has a wider scope: it applies the cluster profile's balloon policies, warm pool and router replica count",
+        "Neither the benchmark path nor the router ever needs that wider scope"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "What is actually pluggable here",
+      "items": [
+        "Measurement, Analyzer, AgentInvoker, BenchmarkAdapter, ResultStore and Engine are Protocol-typed extension points, discovered via Python entry points",
+        "agentsysperf list shows every registered plugin and engine",
+        "A plugin that raises is caught and logged \u2014 it never crashes the measured task"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "External dependencies, held honestly",
+      "items": [
+        "The LLM call requires AWS_EC2_METADATA_DISABLED=true, or every call pays a ~2s IMDS timeout charged to the wrong phase",
+        "Harbor's Verifier is delegated, not reimplemented \u2014 it owns the reward file and the /logs/verifier artifact tree",
+        "The Dashboard also has a gated, off-by-default proof of concept that can start a run itself, looping back into the Driver"
+      ]
+    }
+  ]
+}

@@ -21,11 +21,11 @@ Harbor/Docker or real agent integration.
 
 import json
 from pathlib import Path
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.dataset import generate_sample_tasks
-from src.testing.noop_invoker import NoOpAgentInvoker
-from src.runner import RunContext, track_span
-from src.protocols import discover_measurements
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.dataset import generate_sample_tasks
+from agentsysperf.testing.noop_invoker import NoOpAgentInvoker
+from agentsysperf.runner import RunContext, track_span
+from agentsysperf.protocols import discover_measurements
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

@@ -51,12 +51,13 @@ from typing import Any, Dict, List, Optional
 import typer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 
 from experiments.scaling.config import (
     NUMA_NODES, ORCHESTRATOR_CORES, AGENT_POOL_CORES,
 )
 from experiments.scaling.vllm_cpu_config import VLLMCpuConfig, shared_vllm_config
-from src.protocols import MeasurementRecord
+from agentsysperf.protocols import MeasurementRecord
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -90,7 +91,7 @@ def _wait_for_vllm(base_url: str, timeout: int = 300) -> bool:
     import urllib.request
     import urllib.error
 
-    from src.safe_url import require_http_url
+    from agentsysperf.safe_url import require_http_url
 
     health_url = require_http_url(f"{base_url}/health")
     start = time.time()
@@ -336,7 +337,7 @@ def _run_tau_agent(
     except (OSError, AttributeError):
         pass
 
-    from src.benchmarks.tau_bench.adapter import TauBenchAdapter
+    from agentsysperf.benchmarks.tau_bench.adapter import TauBenchAdapter
 
     agent_output = output_dir / f"agent_{agent_id}"
     adapter = TauBenchAdapter(
@@ -574,7 +575,7 @@ def _run_density(
     try:
         phase_records = _bridge_latencies_to_phase_records(agent_results)
         if phase_records:
-            from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
+            from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
             profiler = PhaseProfiler()
             phase_results = list(profiler.analyze(phase_records))
             if phase_results:

@@ -63,13 +63,13 @@ from typing import Any, Dict, List
 try:
     import torch
     torch.set_num_threads(int(_INNER))
-except Exception:
+except Exception:  # torch is optional here  # nosec B110
     pass
 
-from src.benchmarks.six_phase_agent import SixPhaseAgentAdapter
-from src.measurements.l1_subspan import L1SubSpanMeasurement
-from src.protocols import TaskSpec
-from src.runner import RunContext, track_span
+from agentsysperf.benchmarks.six_phase_agent import SixPhaseAgentAdapter
+from agentsysperf.measurements.l1_subspan import L1SubSpanMeasurement
+from agentsysperf.protocols import TaskSpec
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -90,7 +90,7 @@ def _phase_backends() -> Dict[str, str]:
     """Report which phase is real vs stand-in, by running each once and
     reading the backend it declares. Measured-not-assumed: the badge comes
     from what actually ran, not a hardcoded table."""
-    from src.benchmarks.six_phase_agent import phases as _ph
+    from agentsysperf.benchmarks.six_phase_agent import phases as _ph
     out: Dict[str, str] = {}
     try:
         out["reason"] = _ph.reason(1).get("backend", "unknown")
@@ -180,15 +180,15 @@ def run_cell(
         "loops": loops,
         "scale": scale,
         "wall_s": round(wall_s, 3),
-        # ── Evidence badges (per position paper §7) ──────────────────────
+        # ── Evidence badges ──────────────────────────────────────────────
         # Every published number must state its evidential status:
         #   MEASURED       — observed on real hardware, real components
         #   ILLUSTRATIVE   — shape is real, absolute value not publishable
         #                    (stand-in phases, single un-tuned box)
         #   FRAMEWORK-ONLY — a model/derivation, not an observation
         #   EXTERNAL       — sourced from a third-party study
-        # agents_at_slo is the paper's headline metric (Fig 3: capacity =
-        # where P99 crosses the SLO). It is MEASURED as an operating point
+        # agents_at_slo is the headline metric (capacity = where P99
+        # crosses the SLO). It is MEASURED as an operating point
         # but ILLUSTRATIVE in absolute terms until all phases are real and
         # a GPU-host baseline exists — so we tag it honestly.
         "evidence": {
@@ -251,7 +251,7 @@ def main() -> None:
     print(f"\n6-phase concurrency sweep — scale={args.scale}, "
           f"{args.loops_per_cell} loops/cell, SLO(P99)={args.slo_ms}ms")
     print(f"phase backends: {backends}")
-    print("HEADLINE metric = agents-at-SLO (Fig 3). Badge: shape MEASURED, "
+    print("HEADLINE metric = agents-at-SLO. Badge: shape MEASURED, "
           "absolute value ILLUSTRATIVE (CPU-only, 3/6 phases real, no GPU term).")
     print(f"{'c':>4} {'thru/s':>8} {'p50':>7} {'p95':>7} {'p99':>7} {'SLO?':>5} "
           f"{'admit':>7} {'context':>8} {'reason':>7}")
@@ -284,7 +284,7 @@ def main() -> None:
             "peak_throughput_loops_per_s": peak["throughput_loops_per_s"],
         },
         "evidence_note": (
-            "Per position paper §7: agents-at-SLO is the headline (Fig 3, "
+            "agents-at-SLO is the headline ("
             "capacity = P99 crossing SLO). Shape MEASURED; absolute value "
             "ILLUSTRATIVE until all phases real + GPU-host baseline exists."
         ),

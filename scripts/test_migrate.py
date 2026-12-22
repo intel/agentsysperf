@@ -6,10 +6,10 @@
 #
 #============================ end_copyright_notice =============================
 
-"""P10 verification: migrate_to_unified_store is correct, idempotent, and never
+"""``migrate_to_unified_store`` is correct, idempotent, and never
 mutates originals.
 
-Run: poetry run pytest scripts/test_migrate.py -q
+Run: python -m pytest scripts/test_migrate.py -q
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
 
 # load the script module
 _spec = importlib.util.spec_from_file_location(
@@ -31,7 +31,7 @@ _spec = importlib.util.spec_from_file_location(
 mig = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mig)
 
-from src.storage.sqlite_store import SQLiteResultStore
+from agentsysperf.storage.sqlite_store import SQLiteResultStore
 
 
 def _make_source(tmp_path: Path) -> Path:
@@ -81,8 +81,8 @@ def test_apply_migrates_and_is_idempotent(tmp_path, monkeypatch):
 
     src_db = src_root / "tb2_fake" / "agentsysperf_results.db"
     src_json = src_root / "tb2_fake" / "measurement_records.json"
-    md5_before = (hashlib.md5(src_db.read_bytes()).hexdigest(),
-                  hashlib.md5(src_json.read_bytes()).hexdigest())
+    md5_before = (hashlib.md5(src_db.read_bytes(), usedforsecurity=False).hexdigest(),
+                  hashlib.md5(src_json.read_bytes(), usedforsecurity=False).hexdigest())
 
     # apply
     rc = mig.main.__wrapped__ if hasattr(mig.main, "__wrapped__") else mig.main
@@ -96,8 +96,8 @@ def test_apply_migrates_and_is_idempotent(tmp_path, monkeypatch):
     assert runs1 == 1 and meas1 == 2, f"expected 1 run / 2 measurements, got {runs1}/{meas1}"
 
     # originals untouched
-    md5_after = (hashlib.md5(src_db.read_bytes()).hexdigest(),
-                 hashlib.md5(src_json.read_bytes()).hexdigest())
+    md5_after = (hashlib.md5(src_db.read_bytes(), usedforsecurity=False).hexdigest(),
+                 hashlib.md5(src_json.read_bytes(), usedforsecurity=False).hexdigest())
     assert md5_after == md5_before, "migration mutated a source file!"
 
     # idempotent: re-apply, counts unchanged

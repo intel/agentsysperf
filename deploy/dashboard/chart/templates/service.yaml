@@ -1,0 +1,17 @@
+{{- /*
+Copyright (C) 2025-2026 Intel Corporation
+SPDX-License-Identifier: Apache-2.0
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "asp-dashboard.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "asp-dashboard.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "asp-dashboard.selectorLabels" . | nindent 4 }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.port }}

@@ -14,8 +14,8 @@ real Terminal-Bench 2 tasks loaded from Harbor.
 
 Usage:
     export OPENAI_API_KEY=sk-...
-    poetry run python examples/run_terminal_bench_tb2.py --limit 10
-    poetry run python examples/run_terminal_bench_tb2.py --limit 20 --model gpt-4o
+    python examples/run_terminal_bench_tb2.py --limit 10
+    python examples/run_terminal_bench_tb2.py --limit 20 --model gpt-4o
 
 Requirements:
     - Harbor 0.8.0+ (in dependencies)
@@ -37,13 +37,13 @@ import os
 import sys
 from pathlib import Path
 
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.harbor_loader import (
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.harbor_loader import (
     load_tasks_from_harbor_registry,
 )
-from src.protocols import discover_measurements
-from src.runner import RunContext, track_span
+from agentsysperf.protocols import discover_measurements
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -168,7 +168,7 @@ def main() -> int:
     print(f"   Wrote: {trial_results_file}")
 
     print(f"\n7. Run analysis:")
-    print(f"   poetry run agentsysperf analyze {output_dir}\n")
+    print(f"   agentsysperf analyze {output_dir}\n")
     print(f"Expected output:")
     print(f"  - Per-task breakdown: inference/execution/orchestration %")
     print(f"  - CPU bottleneck classification (io_bound for hosted LLM)")

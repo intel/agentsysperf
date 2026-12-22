@@ -1,0 +1,167 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# AgentSysPerf cluster target — SAMPLE
+#
+# Copy this file, edit it, and point the harness at it:
+#
+#     cp config/cluster.example.yaml config/cluster.yaml
+#     $EDITOR config/cluster.yaml
+#
+# `config/cluster.yaml` is gitignored, because every one of these values is a
+# property of the box you happen to be on, not of the benchmark. Nothing in
+# here is a measurement knob — changing it must not change a number, only
+# where the number is collected from.
+#
+# HOW IT IS READ
+# --------------
+# The loader (`agentsysperf.cluster_config`) turns this file into the
+# environment variables the measurement and sandbox code already read. Anything
+# already exported in your shell WINS over this file, so a one-off override is
+# still just `SANDBOX_ROUTER_URL=... agentsysperf run ...`.
+#
+# Resolution order, per value:  explicit CLI flag  >  exported env var  >  this
+# file  >  unset (and the feature says so instead of guessing).
+#
+# Search order for the file itself:
+#   1. --cluster-config <path>
+#   2. $AGENTSYSPERF_CLUSTER_CONFIG
+#   3. ./config/cluster.yaml   (repo root)
+# If none exists, the harness runs single-node/local and reports the remote
+# layers as unavailable. That is a supported mode, not an error.
+#
+# Check what actually resolved, before spending a run on it:
+#
+#     agentsysperf cluster-config --show
+#
+# WHEN YOU MOVE TO A NEW BOX
+# --------------------------
+# Only `nodes:` and `sandbox.pod_node` are truly site-specific. Leave the
+# router entries on `auto` and they are rediscovered from whatever cluster your
+# kubeconfig currently points at — no edit needed per box. The old hardcoded
+# default (a stale GNR cluster IP) is gone precisely because it survived the
+# move to a new cluster and failed as a connection timeout 20 minutes into a
+# run instead of a config error at second zero.
+
+
+# The contract version this file is written to. The loader refuses a major it does
+# not read, rather than read a renamed key under its old meaning. Absent means 1.
+AGENTSYSPERF_CONTRACT_VERSION: 1
+
+
+# ── Kubernetes sandbox (the Enterprise Agent Toolkit exec path) ──────────────
+# Used by `agentsysperf run -e sandbox`, `agentsysperf run-streams --sandbox` and
+# scripts/smoke_sandbox_exec.py.
+sandbox:
+  # `auto` = read from the cluster with kubectl, using the namespace and object
+  # names below. Set a literal URL to bypass discovery (air-gapped, port-forward,
+  # or a router reachable at a name kubectl cannot resolve).
+  #   auto  ->  http://<clusterIP of router_service>:<router_port>
+  router_url: auto
+  # `auto` = read + base64-decode the secret named in `router_secret`. The token
+  # is held in process memory only and never written to disk. Do NOT paste a
+  # literal token here: this file is a config file, not a secret store. If you
+  # must supply one out-of-band, export SANDBOX_ROUTER_TOKEN instead.
+  router_token: auto
+  router_port: 8080
+
+  namespace: agent-sandbox-system
+  router_service: sandbox-router-svc
+  # The Secret holding the router's token, and its key. agent-sandbox v0.5.x's router
+  # takes the token in sandbox-router-auth / ROUTER_AUTH_TOKEN; a router that accepts
+  # a ServiceAccount token can be handed one from a service-account-token Secret
+  # (key `token`).
+  router_secret: sandbox-router-auth
+  router_secret_key: ROUTER_AUTH_TOKEN
+
+  # Warm pool to claim from in `pool` provisioning mode.
+  warmpool: python-pool
+
+  # `image` runs the benchmark's OWN task image with the sandbox runtime
+  # injected, so absolute paths like /tests and /testbed exist and tasks are
+  # actually scorable. `pool` adopts a generic warm pod: much faster to claim,
+  # but uid 1000 with a read-only / and no task tooling, so most real tasks
+  # cannot be scored in it. Use `image` unless you are measuring claim latency.
+  provision: image
+
+  # Pin pods to one node. Leave "" to let the scheduler place them.
+  # Placement must be DETERMINISTIC for numbers to be comparable between runs —
+  # on a multi-node cluster an unpinned pod silently changes which CPU the
+  # workload ran on between two runs you intended to compare.
+  pod_node: ""
+
+  # Image that ships the upstream sandbox runtime API server. An initContainer
+  # copies the server out of this image so the measured serving path stays the
+  # real product's. Change only to track a new agent-sandbox release.
+  runtime_image: registry.k8s.io/agent-sandbox/python-runtime-sandbox:v0.5.0
+
+
+# ── LLM endpoint (the genai-gateway) ────────────────────────────────────────
+# Where the agent's model calls go. Both agent loops (LiteLLM and Terminus-2)
+# read these; base_url is exported as BOTH OPENAI_BASE_URL and OPENAI_API_BASE
+# so whichever a client honours resolves the same URL. This is a "where", not a
+# measurement knob — the same model behind the same gateway measures the same.
+# `agentsysperf run --llm-base-url ...` or an exported env var still wins.
+llm:
+  # Gateway base URL. Leave "" to hit the model provider directly (litellm's own
+  # default). A cluster IP here has the same staleness trap as the router URL,
+  # so prefer a stable name or set it per-run.
+  base_url: ""
+
+  # API key for the gateway. Do NOT paste a literal key here — this file is a
+  # config file, not a secret store (same rule as sandbox.router_token). Export
+  # OPENAI_API_KEY instead; it wins over this file anyway. Left "" by default.
+  api_key: ""
+
+
+# ── Which machine is which ──────────────────────────────────────────────────
+# On a single-node stack leave both "" — driver and workload are this host.
+nodes:
+  # Where the harness process runs. Informational: recorded in run provenance
+  # so a result set says which box drove it. "" means this hostname.
+  driver: ""
+
+  # Where the workload actually executes (the k8s worker running sandbox pods).
+  # This is the node whose counters mean something. If set, it is also the
+  # default ssh target for the remote measurement layers below.
+  workload: ""
+
+
+# ── Remote measurement ──────────────────────────────────────────────────────
+# `perf` and PerfSpect only ever see the host they run on. When the harness is
+# on the driver and the workload is in a pod on another node, a LOCAL collection
+# measures an idle box and reports it as the workload — the failure mode these
+# settings exist to prevent. Every record carries `measured_host`, so check it.
+#
+# Requires on the target node: key-based ssh (BatchMode, no password prompt),
+# `perf` present with kernel.perf_event_paranoid <= 1, PerfSpect installed at
+# `perfspect_path`, and passwordless sudo there for uncore metrics.
+measurement:
+  # ssh target for the L3/PMU probe. Defaults to `nodes.workload` when unset.
+  # Set to "local" to force collection on this host even in a multi-node run.
+  l3_host: ""
+
+  # ssh target for PerfSpect. Defaults to `nodes.workload` when unset.
+  perfspect_host: ""
+
+  # Where PerfSpect lives on the TARGET. Auto-detection cannot search a remote
+  # filesystem, so this path is taken on faith and verified before a span
+  # depends on it.
+  perfspect_path: ~/perfspect/perfspect
+
+  # Turn a layer off outright rather than letting it fail per span. Useful when
+  # a box has the tool but not the permissions and you do not want the warnings.
+  # disable_emon applies only when an EMON measurement plugin is installed;
+  # without one there is no emon layer to turn off.
+  disable_emon: false
+  disable_perfspect: false
+
+# Deliberately NOT in this file: density ladders, replicate counts, task lists,
+# concurrency basis. Those change what is measured, so they belong on the command
+# line of the run that measured it and in that run's provenance — not in an
+# ambient file that can differ between two results you later compare.

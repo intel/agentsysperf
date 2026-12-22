@@ -1,307 +1,253 @@
-# Analyzer Guide — AgentSysPerf 0.1.0
+# Analyzer Guide — AgentSysPerf 2.0
 
-Analyzers are pure functions that derive insights from measurement records. This guide covers all 8 analyzers — the 7 in the vendor-neutral core plus the Intel-only `emon` plugin — with their input layers, use cases, and verdict interpretation.
+Analyzers are pure functions that derive insights from measurement records. This guide
+covers the nine analyzers `agentsysperf analyzers list` registers, with their input layers,
+use cases, and verdict interpretation. Verdict names and thresholds below are read from the
+analyzer sources; when a doc and the code disagree, the code wins.
 
 ## Quick Reference: Analyzer Selection
 
 | Analyzer | Use Case | Input Layers | Scope | Output |
 |----------|----------|--------------|-------|--------|
-| **cpu_bound** | Core vs memory vs frontend bottleneck | `l1`, `l3` | Per-span | Verdict: `core_bound`, `memory_bound`, `frontend_starved`, `io_bound` |
-| **cache** | Dominant cache tier limiting performance | `l3` | Per-span | Verdict: `l1_bound`, `l2_bound`, `l3_bound`, `dram_bound` |
-| **memory_leak** | RSS growth detection | `l1` | Per-span | Verdict: `leak_detected`, `stable`, `growing` |
-| **memory_bandwidth** | Memory subsystem bottleneck patterns | `l3`, `l1_system` | Per-span | Verdict: `weight_streaming`, `working_set_overflow`, `cross_numa_traffic`, `bandwidth_saturation`, `kv_cache_pressure`, `capacity_thrashing` |
-| **breakdown** | Time/resource spent per span kind (phase) | `l1`, `l3` | Per-run aggregate | Breakdown table: wall-clock %, CPU %, IPC, cache miss per phase |
-| **phase_profiler** | Per-pipeline-phase hardware characterization | `l1`, `l3` (phase-tagged) | Per-run aggregate | Phase trends + inflection point (when orchestration > inference) |
-| **scaling** | Concurrency saturation knee + bottleneck | `l1_system` (across sweep points) | Multi-run sweep | Verdict: knee density + bottleneck (scheduler, CPU, memory, I/O) |
-| **emon** _(Intel-only plugin)_ | Detailed TMA + workload classification | EMON CSV + `l1_system` | Per-run | 5-step pipeline: classification → triage → stall decomposition → solutions + evidence |
+| **cpu_bound** | Core vs memory vs frontend vs I/O bottleneck | `l1`, `l3` | Per-span | `memory_bound`, `core_bound`, `frontend_starved`, `io_bound` |
+| **cache** | How much of the working set stays in L3 | `l3` | Per-span | `l3_resident`, `l3_pressure`, `dram_bound` |
+| **memory_leak** | RSS growth over a task's iterations | `l1` | Per-span | `leak_suspected`, `growing`, `gc_pressure`, `stable` |
+| **memory_bandwidth** | Memory-subsystem bottleneck patterns (NOT VALID for agentic sandbox tasks, §4) | `l1`, `l3`, `perfspect` | Per-span | `no_memory_bottleneck`, `memory_bottleneck_{mild,moderate,severe}` with matched patterns |
+| **breakdown** | Time per phase: inference, execution, orchestration | `l1`, `l3` | Per-task | `inference_dominant`, `inference_heavy`, `execution_dominant`, `execution_heavy`, `orchestration_heavy` |
+| **phase_profiler** | Per-pipeline-phase hardware characterization and inflection | `l1`, `l3` (phase-tagged) | Per-run | `phase_profile_<dominant phase>` with per-phase trends and an inflection point |
+| **network_latency** | Which phases moved bytes, and whether the wire or the gaps between packets limited them | `net` | Per-task | per-phase `limiter`: `bandwidth`, `latency`, `harness`, `negligible`; loss |
+| **scaling** | Concurrency saturation knee and the bottleneck at saturation | `l1_system` (across sweep points) | Per-sweep | knee + `scheduler_oversubscription`, `cpu_bound`, `memory_bound`, `io_bound`, `headroom_remaining`, `insufficient_data` |
+| **task_signature** | Which resource each sweep point actually drew on | `l1_system` (across sweep points) | Per-sweep | a spectrum per point (CPU quota fill, serialization, memory bandwidth, disk, network), each component tagged with its provenance |
 
 ---
 
 ## Per-Span Analyzers
 
-These analyzers fire automatically when you run `agentsysperf run` or `agentsysperf analyze`.
+These fire automatically on every `agentsysperf run` and on `agentsysperf analyze`.
 
 ### 1. CPUBoundAnalyzer (`cpu_bound`)
 
-**Purpose:** Classify the dominant CPU bottleneck using Top-Down Microarchitecture Analysis (TMA).
+**Purpose:** classify the dominant CPU bottleneck of a span.
 
 **Input layers:** `l1`, `l3`
 
-**Required fields in L3 payload:**
-- `ipc` — instructions per cycle
-- `cache_miss_pct` — L3 miss percentage (0–100)
-- `branch_miss_pct` — branch miss percentage (0–100)
-- `llc_miss_per_s` — L3 misses per second
+**Required fields in the L3 payload:** `ipc`, `cache_miss_pct`, `branch_miss_pct`,
+`llc_miss_per_s`; CPU utilization comes from the L1 record of the same span.
 
-**Verdicts:**
+**Verdicts** (the rules were calibrated on labelled archetype workloads; see
+`src/agentsysperf/calibration/README.md`):
 
 | Verdict | Condition | Interpretation | Next Step |
 |---------|-----------|-----------------|-----------|
-| `memory_bound` | LLC misses > 10M/s **AND** cache miss > 20% | Memory subsystem is the bottleneck | See MemoryBandwidthAnalyzer for patterns; consider NUMA pinning, data tiling, or quantization |
-| `core_bound` | CPU utilization ≥ 0.94 (cores) | CPU frontend/backend saturated | Profile with VTune or `perf c2c` for hotspots; consider workload specialization (AMX, AVX-512) |
-| `frontend_starved` | Branch miss > 11% | Branch prediction or instruction cache exhausted | Reduce conditional branches; use profile-guided optimization (PGO) |
-| `io_bound` | None of above | I/O or other external delay | Check `iowait_%` in `l1_system` records; tune system calls or I/O batching |
+| `memory_bound` | LLC misses > 10M/s **and** cache miss > 20% | the memory subsystem is the bottleneck | MemoryBandwidthAnalyzer's pattern is NOT VALID for a sandbox task (§4); NUMA pinning, data tiling, quantization |
+| `core_bound` | CPU utilization ≥ 0.94 cores (and not memory-bound) | the core pipeline is saturated | profile for hotspots; look for a wider ISA path (AMX, AVX-512) |
+| `frontend_starved` | branch miss > 11% (utilization below 0.94) | branch prediction or instruction fetch is the limiter | reduce conditional branches; profile-guided optimization |
+| `io_bound` | none of the above | blocked on I/O or an external service | check `iowait_pct` in `l1_system`; a hosted-LLM agent lands here because its CPU idles while the model answers |
 
-**Example:** A Language Model inference with IPC=0.8, cache_miss=35%, is classified as `memory_bound` (high miss, low throughput).
-
-**Note on CPU utilization:** Measured in *cores* worth of CPU time per wall-clock second, not 0–1 normalized. A 4-thread workload on a 288-core host has utilization ~4.0, not 0.014.
+**Note on CPU utilization:** measured in *cores* of CPU time per wall-clock second, not
+0–1 normalized. A 4-thread workload on a 288-core host has utilization ~4.0, not 0.014.
 
 ---
 
 ### 2. CacheAnalyzer (`cache`)
 
-**Purpose:** Determine which cache tier (L1, L2, L3, or DRAM) is the limiting factor.
+**Purpose:** how much of the working set stays in the last-level cache.
 
 **Input layers:** `l3`
 
-**Required fields in L3 payload:**
-- `l1_miss_per_s` — L1 misses per second
-- `l2_miss_per_s` — L2 misses per second
-- `llc_miss_per_s` — L3 misses per second
-- `mem_read_per_s` — DRAM reads per second
-
-**Verdicts:**
+**Required fields:** `cache_miss_pct`; `llc_miss_per_s` and a working-set estimate
+enrich the evidence when present.
 
 | Verdict | Condition | Interpretation |
 |---------|-----------|-----------------|
-| `l1_bound` | L1 miss rate > 5% of all memory operations | L1 cache too small or insufficient associativity |
-| `l2_bound` | L2 miss rate high (20–50% of L1 misses hitting L2) | L2 is saturated; working set exceeds L2 budget |
-| `l3_bound` | L3 miss rate high (50%+); LLC-misses >> DRAM traffic | L3 contention or poor cache locality |
-| `dram_bound` | DRAM accesses dominate; LLC misses exceed local bandwidth | Main memory is the bottleneck; consider KV-cache compression or NUMA pinning |
+| `l3_resident` | cache miss < 2% | the working set fits in L3; more cores scale without a cache-capacity bottleneck |
+| `l3_pressure` | cache miss 2–15% | the working set partially spills to DRAM; a larger L3 would help when scaling core count |
+| `dram_bound` | cache miss ≥ 15% | main memory is the bottleneck |
 
-**Example:** KV-cache pressure in LLM inference shows L3 miss rate climbing from 20% to 80% as context length grows → verdict: `dram_bound`. Solution: KV-cache compression or paged attention.
+With a baseline run in the `AnalysisContext`, the evidence also carries the delta against
+the baseline's miss rate.
 
 ---
 
 ### 3. MemoryLeakAnalyzer (`memory_leak`)
 
-**Purpose:** Detect memory leaks via RSS (resident set size) growth.
+**Purpose:** detect RSS growth over a span's iterations.
 
-**Input layers:** `l1`
-
-**Required fields in L1 payload:**
-- `rss_mb` — resident set size, in MB
-- Timeline: at least 3 snapshots (start, middle, end)
-
-**Verdicts:**
+**Input layers:** `l1` (needs several RSS samples over the span's lifetime)
 
 | Verdict | Condition | Interpretation |
 |---------|-----------|-----------------|
-| `leak_detected` | RSS grows > 50 MB over span lifetime | Likely leak; object retention, buffer accumulation, or unclosed handles |
-| `growing` | RSS grows 10–50 MB | Gradual growth; may be legitimate (buffer warming) or slow leak |
-| `stable` | RSS change < 10 MB | No leak detected |
+| `leak_suspected` | RSS slope > 1 MB/min with a good linear fit (r² > 0.7) | likely a leak: object retention, unbounded caches, unclosed handles |
+| `growing` | slope above 0.5 MB/min but not a clean linear fit | gradual growth; may be legitimate (buffer warming) or a slow leak |
+| `gc_pressure` | a sawtooth with a poor linear fit | allocation churn reclaimed by a collector, not a leak |
+| `stable` | |slope| < 0.5 MB/min | no leak detected |
 
-**Example:** A long-running agent orchestrator with 10 iterations shows RSS: [512 MB → 670 MB → 820 MB] → verdict: `leak_detected`, confidence 0.92.
-
-**Caveat:** This is a heuristic. Legitimate workloads (buffer pre-allocation, JIT code gen) can grow. Always correlate with task count and iteration depth.
+When neither growth nor stability is distinguishable from noise, the analyzer says so in
+its evidence rather than picking one. This is a heuristic: always correlate with task count
+and iteration depth.
 
 ---
 
 ### 4. MemoryBandwidthAnalyzer (`memory_bandwidth`)
 
-**Purpose:** Classify memory subsystem bottleneck patterns and map to solutions.
+**NOT VALID for agentic sandbox workloads**, and removed for that reason from all three
+dashboards. Its patterns target LLM inference on the CPU, its scores are hand-tuned
+rather than calibrated, and its inputs (the driver process's RSS, the generic cache-miss
+ratio) do not describe a sandbox task. The module docstring
+(`src/agentsysperf/analyzers/memory_bandwidth.py`) gives the reasons. It stays registered
+as a plugin, and what follows describes what it computes.
 
-**Input layers:** `l3`, `l1_system`
+**Purpose:** match the span against named memory-subsystem patterns and map each to its
+solutions.
 
-**Required fields:**
-- From L3: `ipc`, `cache_miss_pct`, working set estimate
-- From L1 system: DRAM bandwidth utilization, NUMA hop counts
+**Input layers:** `l1`, `l3`, and `perfspect` when present (TMA backend/memory-bound shares
+sharpen the match).
 
-**Bottleneck Patterns:**
+Patterns (each with a confidence and a solution list in `PATTERNS` /
+`SOLUTIONS` in `src/agentsysperf/analyzers/memory_bandwidth.py`):
 
-| Pattern | Signal | Example Workload | Solutions |
-|---------|--------|------------------|-----------|
-| **weight_streaming** | IPC < 1.5, cache miss > 70%, large RSS, sequential access | LLM forward pass (batch > L3 size) | Speculative decoding, INT8/INT4 quantization, model sharding, NUMA co-locality |
-| **working_set_overflow** | Cache miss 40–70%, RSS > L3 budget, moderate IPC | Multi-agent orchestration with per-agent state | NUMA-aware scheduling, data tiling, L3 partitioning (Intel RDT/CAT) |
-| **cross_numa_traffic** | Remote DRAM access > 20%, latency hop penalty visible | Agent threads scattered across NUMA nodes | NUMA pinning, memory-local scheduling, SNC mode tuning |
-| **bandwidth_saturation** | DRAM BW > 70% of MLC peak, queuing delays rising | High-concurrency inference (agents/vCPU > 1) | Memory interleaving (STRIPE), workload spreading, DDR5 interleaving |
-| **kv_cache_pressure** | RSS grows with context length, cache miss spikes mid-inference | Long-context retrieval-augmented generation (RAG) | KV-cache compression, paged attention, context pruning, RAG (reduce context) |
-| **capacity_thrashing** | Cache miss rate oscillates, IPC unstable, LLC MPKI very high | Competing workloads with similar stride patterns | Cache partitioning (RDT/CAT), workload isolation, fewer co-tenants, CPU affinity |
+| Pattern | Signal | Example Workload |
+|---------|--------|------------------|
+| `weight_streaming` | IPC < 1.5, cache miss > 70%, large RSS, sequential access | an LLM forward pass whose batch exceeds L3 |
+| `working_set_overflow` | cache miss 40–70%, RSS above the L3 budget, moderate IPC | multi-agent orchestration with per-agent state |
+| `cross_numa_traffic` | remote DRAM access > 20% | agent threads scattered across NUMA nodes |
+| `bandwidth_saturation` | DRAM bandwidth near the socket's peak, queuing delays rising | high-concurrency inference |
+| `kv_cache_pressure` | RSS grows with context length, cache misses spike mid-inference | long-context RAG |
+| `capacity_thrashing` | oscillating miss rate, unstable IPC, very high LLC MPKI | co-tenants with similar stride patterns |
 
-**Example:** An agentic workload with 50+ concurrent agents shows DRAM BW=85%, IPC=0.6, cache miss=60% → verdict: `bandwidth_saturation` + `scheduler_oversubscription`. Solution: spread agents across DDR5 channels or reduce concurrency.
+**Verdict:** `no_memory_bottleneck` when nothing matches; otherwise
+`memory_bottleneck_severe` (best match ≥ 0.7), `_moderate` (≥ 0.4) or `_mild`, with every
+matched pattern and its solutions in the evidence.
 
 ---
 
-## Aggregate Analyzers
-
-These produce run-level or sweep-level verdicts, not per-span ones.
+## Per-Task and Per-Run Analyzers
 
 ### 5. BreakdownAnalyzer (`breakdown`)
 
-**Purpose:** Decompose wall-clock time and hardware resources by span kind (phase).
+**Purpose:** attribute a task's wall clock to **inference** (LLM calls), **execution** (tool
+calls) and **orchestration** (the residual: parsing, context management, provisioning).
 
-**Input layers:** `l1`, `l3`
+**Input layers:** `l1` (per sub-span durations), `l3` for the per-phase hardware columns.
 
-**Output:** A table of per-span-kind aggregates:
+| Verdict | Condition |
+|---|---|
+| `inference_dominant` / `inference_heavy` | inference > 60% / 40–60% of the task |
+| `execution_dominant` / `execution_heavy` | execution > 60% / 40–60% |
+| `orchestration_heavy` | orchestration > 30% |
 
-```
-Span Kind           Wall-Clock %    CPU %    Avg IPC    Cache Miss %
-────────────────────────────────────────────────────────────────────
-retrieve            15.2%           12.1%    1.23       18%
-reason              68.4%           71.3%    0.92       42%
-act                 12.1%           10.2%    1.08       25%
-commit              4.3%            6.4%     0.78       55%
-```
-
-**Use case:** Identify which pipeline phase consumes the most resources and has the worst hardware efficiency. Example: if "reason" (LLM inference) has IPC=0.92 but "retrieve" has IPC=1.23, optimize inference first.
+`docs/BREAKDOWN_ANALYSIS.md` is the full guide: how the agent loop emits the sub-spans,
+how the residual is computed, and how to read each shape.
 
 ---
 
 ### 6. PhaseProfiler (`phase_profiler`)
 
-**Purpose:** Per-pipeline-phase hardware characterization and trend detection.
+**Purpose:** per-pipeline-phase hardware characterization and trend detection across a
+task's turns.
 
-**Input layers:** `l1`, `l3` (requires phase-tagged spans)
-
-**Phase tagging:** Spans must be wrapped with `phase="reason"`, `phase="act"`, etc.:
+**Input layers:** `l1`, `l3` on **phase-tagged** spans. The built-in agent loops tag their
+spans; your own code does it with the `phase=` keyword:
 
 ```python
-with track_span("inference", phase="reason"):
+from agentsysperf.runner import track_span
+
+# ctx is the run's RunContext; span ids are unique within a run.
+with track_span(ctx, "task-1::reason", kind="llm_call", phase="reason"):
     response = agent.invoke(query)
 ```
 
-**Output:** Per-phase trends across iterations:
-
-```json
-{
-  "phases": {
-    "reason": {
-      "wall_clock_pct": 68.4,
-      "iterations": [23s, 24s, 23s, 46s, 49s],  // inflection at iter 3
-      "avg_ipc": 0.92,
-      "avg_cache_miss_pct": 42
-    }
-  },
-  "inflection_points": [
-    {
-      "iteration": 3,
-      "phase": "reason",
-      "description": "Reason latency jumped 2x; act time also increased",
-      "likely_cause": "context_accumulation"
-    }
-  ]
-}
-```
-
-**Verdict interpretation:**
-
-- **Latency inflection** (reason or act jumps): Context accumulation, task complexity spike, or cache eviction
-- **Early reason spike** (iter 1–2): Model warm-up, JIT compilation
-- **Gradual drift** (all phases grow): Memory leak, I/O backlog, or scheduler thrashing
-
-**Use case:** Detect when an agentic workload switches from latency-bound to throughput-bound, or when garbage collection kicks in.
+**Output:** one verdict per run, `phase_profile_<dominant phase>`, with per-phase
+wall-clock share, CPU, IPC and cache miss, the per-iteration series, and an `inflection`
+record when a phase's latency jumps between iterations (context accumulation, a task
+complexity spike, cache eviction). Terminal-Bench agents report four phases (`admit`,
+`reason`, `act`, `commit`): they have no `retrieve` span because filesystem inspection is
+shell `act`ion, so the four shown sum to 100%.
 
 ---
 
-### 7. ScalingAnalyzer (`scaling`)
+### 7. NetworkLatencyAnalyzer (`network_latency`)
 
-**Purpose:** Find concurrency saturation knee and classify the bottleneck at saturation.
+**Purpose:** say, per phase, whether the wire or the gaps between packets limited the
+phase, from the environment's interface counters.
 
-**Input layers:** `l1_system` (aggregated across all densities in a sweep)
+**Input layers:** `net` (the task container's or pod's interfaces: what the *task* did,
+not the agent's LLM traffic, which never enters the container).
 
-**Sweep execution:**
+There is no round-trip time in interface counters, so the verdict is inferred from three
+measured relationships: the **wire-busy fraction** (this phase's bytes at the best rate
+any phase in the run achieved), the **average packet size** (bulk transfer versus
+request/response chatter) and the **harness CPU** in the same span. Each phase gets a
+`limiter`: `bandwidth` (the wire was busy most of the phase), `latency` (real volume at a
+small fraction of the demonstrated rate: an idle wire), `harness` (the AgentSysPerf
+process itself was busy while the wire idled) or `negligible` (under 64 KiB). Errors and
+drops are reported as loss when they clear a minimum packet count.
+
+What it cannot conclude is stated in its evidence: no DNS/TLS/time-to-first-byte and no
+per-request latency, which would need a request-scoped network protocol that is not
+built. When a phase is latency-limited, the honest next step it recommends is that
+measurement, not a number it made up.
+
+---
+
+## Sweep-Scoped Analyzers
+
+These read `sweep_points` rows, not a single run's records, so they do **not** fire from
+`agentsysperf analyze`. `agentsysperf sweep run` runs them and persists the verdict;
+`agentsysperf sweep import` + `scripts/persist_sweep_verdict.py` does the same for a sweep
+taken by a shell runner.
+
+### 8. ScalingAnalyzer (`scaling`)
+
+**Purpose:** find the concurrency saturation knee and classify the bottleneck at
+saturation.
+
+**Input layers:** `l1_system`, aggregated across the densities of a sweep.
 
 ```bash
-agentsysperf sweep run --dry-run   # writes sweep_points to SQLite
+agentsysperf sweep run --dry-run   # synthetic cells; writes sweep_points and the verdict
 ```
 
-`--dry-run` cells are synthetic modeled points, so the knee it reports is a
-property of the model, not of the box. Drop `--dry-run` and pass `--fixture` for
-a measured sweep.
-
-**Output:** One verdict per sweep:
-
-```json
-{
-  "verdict": "cpu_bound",
-  "confidence": 0.87,
-  "evidence": {
-    "knee": 1.5,
-    "knee_density_desc": "1.5 agents per vCPU",
-    "bottleneck": "cpu_bound",
-    "bottleneck_reasoning": "cpu_peak 98%, runqueue stable, memory comfortable",
-    "throughput_curve": "knee at 1.5x; flat beyond",
-    "p95_latency_curve": "rises sharply after knee"
-  }
-}
-```
-
-**Bottleneck classifications:**
+`--dry-run` cells are synthetic modelled points, so the knee it reports is a property of
+the model, not of the box. Drop `--dry-run` and pass `--fixture` for a measured sweep.
 
 | Bottleneck | Signal | Mitigation |
 |------------|--------|-----------|
-| `scheduler_oversubscription` | runqueue_max >> logical_cpus | Reduce agent count; use pinning |
-| `cpu_bound` | cpu_peak ~100%, cpu_avg high | Optimize compute: AMX, quantization, profile-guided opt |
-| `memory_bound` | mem_avail_mb_min < 2 GB | Add DRAM; NUMA pinning; reduce per-agent state |
-| `io_bound` | iowait_pct_avg > 15% | Batch I/O; async dispatch; tune network stack |
-| `headroom_remaining` | None of above; knee not sharp | More headroom exists; profile for microoptimizations |
+| `scheduler_oversubscription` | `runqueue_max` > 1.5 × logical CPUs | reduce agent count; pin |
+| `cpu_bound` | `cpu_peak` ≥ 95% and `cpu_avg` ≥ 80% | optimize compute |
+| `memory_bound` | `mem_avail_mb_min` < 2048 MB | add DRAM; NUMA pinning; less per-agent state |
+| `io_bound` | `iowait_pct_avg` > 15% | batch I/O; async dispatch |
+| `headroom_remaining` | none of the above; the knee is not sharp | more headroom exists |
+| `insufficient_data` | fewer than 3 densities | run more points |
 
-**Example:** A Terminal-Bench sweep from 0.25 to 3.0 agents/vCPU shows throughput peaking at 1.0, then flat. Verdict: `cpu_bound` at knee=1.0, confidence=0.92. **Next step:** Optimize the benchmark's hot loops with AMX or vectorization.
+The thresholds are module constants in `src/agentsysperf/analyzers/scaling.py`
+(`RUNQUEUE_OVERSUB_RATIO`, `CPU_SATURATION_PEAK`, `CPU_SATURATION_AVG`, `MEM_LOW_MB`,
+`IOWAIT_HIGH_PCT`, `KNEE_MIN_POINTS`); they were set on one Xeon host and are worth
+revisiting on yours. The knee is found with the Kneedle (maximum distance from chord)
+method.
 
-**Thresholds** (EMR estimates, adjust for your platform):
-- `RUNQUEUE_OVERSUB_RATIO = 1.5` — runqueue > 1.5× cores
-- `CPU_SATURATION_PEAK = 95%` — cpu_peak threshold
-- `CPU_SATURATION_AVG = 80%` — cpu_avg threshold
-- `MEM_LOW_MB = 2048` — low-memory threshold
-- `IOWAIT_HIGH_PCT = 15%` — I/O-bound threshold
+The knee is read against each point's **requested** density and concurrency. A `sweep run`
+point also records what its cell achieved, from Harbor's trial timestamps
+(`sweep_points.metadata.achieved_concurrency_peak`, `achieved_concurrency_mean`,
+`agent_concurrency_peak`, `concurrency_shortfall`; `docs/STORAGE_LAYER.md` §3.9), which
+`scaling` does not read yet: before citing a knee, check that the cells around it reached
+their concurrency.
 
----
+### 9. TaskSignatureAnalyzer (`task_signature`)
 
-### 8. EmonAnalyzer (`emon`) — Intel-only plugin
+**Purpose:** name *which* resource each operating point of a sweep drew on, as a spectrum
+rather than one verdict string.
 
-> Provided by the separate, unreleased Intel-only `agentsysperf-emon` plugin,
-> not by the vendor-neutral core. Install the plugin on an Intel host to
-> register the `emon` measurement and analyzer; its own drivers collect the
-> EMON CSV.
+**Input layers:** `l1_system` plus the `sweep_points` metadata.
 
-**Purpose:** 5-step EMON hardware counter analysis for detailed workload classification and TMA decomposition.
-
-**Input layers:** EMON CSV output + `l1_system` telemetry
-
-**Prerequisite:** the Intel-only `agentsysperf-emon` plugin installed, the SEP driver loaded, and its EMON collector run. EMON is not part of the vendor-neutral core.
-
-**The 5-step pipeline:**
-
-1. **Classification** — Workload type (vectorizable, memory-intensive, latency-sensitive, etc.)
-2. **Triage** — TMA auto-detect from counters (Backend-Memory vs Frontend vs Core)
-3. **Stall decomposition** — Which cycles are wasted: L1 miss, L2 miss, store forwarding, speculation
-4. **Solution mapping** — Specific recommendations for the detected pattern
-5. **Evidence collection** — Counter values supporting each step
-
-**Output example:**
-
-```json
-{
-  "verdict": "memory_bound",
-  "confidence": 0.94,
-  "classification": "vectorizable",
-  "tma_bucket": "Backend-Memory",
-  "evidence": {
-    "llc_miss_ratio": 0.58,
-    "dram_read_latency_cycles": 312,
-    "vector_ratio": 0.42,
-    "recommendation": "Quantize model weights (INT8); enable VNNI instructions"
-  }
-}
-```
-
-**Bottleneck classes (auto-detected from TMA):**
-
-| Class | Counter Signal | Interpretation | Typical Solutions |
-|-------|----------------|-----------------|------------------|
-| **Core-bound** | Backend-Compute > 40% | Core pipeline saturation | Speculative decoding, INT8 quantization, profile-guided optimization |
-| **Memory-bound** | Backend-Memory > 40% | Memory subsystem is limiting | NUMA pinning, KV-cache compression, paged attention |
-| **Frontend-bound** | Frontend > 30% | Instruction fetch/decode bottleneck | Reduce branch misses; improve code locality; PGO |
-| **Bad-Speculation** | speculation waste > 20% | Branch mispredicts/misses | Tune predictor; reduce conditional branches |
-
-**When to use EMON:**
-
-- You need fine-grained TMA (not just IPC + cache miss)
-- You have a dedicated run with exclusive PMU access
-- You want vendor-specific counter interpretation (e.g., E-core vs P-core on Hybrid architectures)
-- You're tuning for a specific SKU (Emerald Rapids, Sierra Forest, etc.)
-
-**Note:** EMON requires `sudo` and exclusive PMU access. Run it separately from regular benchmarks.
+Each point carries `quota_demand` (declared: concurrency × task CPUs over the cpuset),
+`quota_fill` (measured: the share of granted CPU actually used), `serialization` (the
+share of wall time not on CPU), `mem_bw_gb_s` (socket-scoped), `disk_write_mb_s` and
+`net_mb_s` (host-scoped), each tagged with its provenance. **Components are omitted,
+never zero-filled**: an unmeasured component is `None`, so an all-unmeasured sweep cannot
+read as "headroom everywhere". The scope tags travel with the numbers because a
+socket- or host-scoped figure includes other tenants on a shared box. `analyze()` is a
+documented no-op; `analyze_sweep()` returns the points and a plain-language reading.
 
 ---
 
@@ -309,11 +255,9 @@ a measured sweep.
 
 ### Automatic (on every run)
 
-Analyzers that match input layers fire automatically:
-
 ```bash
 agentsysperf run --benchmark synthetic_cpu --num-tasks 3
-# Output includes analyzer verdicts inline
+# the run ends with "analyzers N/M emitted (...)" naming every analyzer that stayed silent and why
 ```
 
 ### Manual (offline analysis)
@@ -321,108 +265,113 @@ agentsysperf run --benchmark synthetic_cpu --num-tasks 3
 Re-analyze existing records without re-running:
 
 ```bash
-agentsysperf analyze /path/to/measurements/  --format json
-agentsysperf analyze /path/to/measurements/  --format tree
+agentsysperf analyze /path/to/run_dir/            # tree output
+agentsysperf analyze /path/to/run_dir/ --format json
 ```
 
-**Omitted from `agentsysperf analyze`:**
-- `scaling` — requires sweep metadata (use `agentsysperf sweep run` instead)
-- `emon` — provided by the Intel-only `agentsysperf-emon` plugin; requires a separate EMON CSV
-- `phase_profiler` — requires phase-tagged spans; fires when present
+The directory is one `agentsysperf run --output` (or `/tmp/agentsysperf_scratch/<run_id>`)
+holding `measurement_records.json`. Omitted from `agentsysperf analyze`: `scaling` and
+`task_signature`, which are sweep-scoped.
+
+### Reading verdicts
+
+`agentsysperf db show <run_id>` prints the run's metadata, tasks and record counts per
+layer; the verdicts themselves are in `agentsysperf report <run_id> --format md` (the
+"Analyzer verdicts" table) and on the dashboards' Recommendations pages.
 
 ---
 
 ## Verdict Structure
 
-Every analyzer emits an `AnalysisResult`:
+Every analyzer emits `AnalysisResult` objects:
 
 ```python
-@dataclass
+@dataclass(frozen=True)
 class AnalysisResult:
-    span_id: Optional[str]      # None for aggregate verdicts
-    verdict: str                # e.g., "core_bound", "leak_detected"
-    confidence: float           # 0.0–1.0; 0.5 = uncertain, 0.9+ = high confidence
-    evidence: Dict[str, Any]    # Raw counters, thresholds, reasoning
-    recommendations: List[str]  # Actionable next steps (e.g., ["Enable AMX", "Pin to NUMA node"])
+    span_id: Optional[str]      # None for run- or sweep-level verdicts
+    verdict: str                # e.g. "core_bound", "leak_suspected"
+    confidence: float           # 0.0–1.0; a fixed value per rule (see below)
+    evidence: Dict[str, Any]    # the measured inputs, thresholds and reasoning
+    recommendations: List[str]  # actionable next steps
+    analyzer_name: str          # which analyzer said so
 ```
 
-**Example:**
+Evidence carries the measured inputs the verdict rests on, so a reader can check the rule
+against the number instead of trusting the label:
 
 ```json
 {
   "span_id": "span_1234",
   "verdict": "memory_bound",
   "confidence": 0.87,
-  "evidence": {
-    "llc_miss_per_s": 15_000_000,
-    "cache_miss_pct": 58,
-    "ipc": 0.72,
-    "gate_1": "llc_miss_per_s (15M) > 10M ✓",
-    "gate_2": "cache_miss_pct (58%) > 20% ✓"
-  },
-  "recommendations": [
-    "Reduce model size or batch size (working set overflow)",
-    "Enable NUMA pinning (affinity to local DRAM)",
-    "Quantize to INT8 (reduce bandwidth)"
-  ]
+  "evidence": {"llc_miss_per_s": 15000000, "cache_miss_pct": 58, "ipc": 0.72},
+  "recommendations": ["Reduce the working set or batch size", "Pin to the local NUMA node"],
+  "analyzer_name": "cpu_bound"
 }
 ```
+
+**What a verdict's confidence is.** In the built-in analyzers it is a value written into
+the rule branch that fired: how much the rule's author trusts that rule. It is not
+computed from the measurements, it is not a probability, and nothing calibrated it. Every
+span that lands in the same branch carries the same number, however far past the
+threshold its data is, so two tasks with very different counters can show the same
+confidence. Read the `evidence` to see how strongly the data supports a verdict.
+
+A few analyzers adjust it: `memory_leak`'s `leak_suspected` uses the linear fit's r²
+(capped at 0.95), `phase_profiler` gives 0.9 with two or more phases and 0.6 with one,
+`scaling` and `network` lower it when an input is missing, and `memory_bandwidth` adds
+hand-tuned points for each band a pattern's inputs fall in, caps each pattern at 1.0 and
+reports the highest, so its 100% means one pattern's bands all matched, not certainty. A refusal (`not_attributable:*`) carries 0.0. The
+`cpu_bound` thresholds came from a calibration on labelled archetypes
+(`src/agentsysperf/calibration/README.md`); its confidence values did not.
 
 ---
 
 ## Decision Trees: "What Should I Measure?"
 
-### Goal: Optimize latency of a Terminal-Bench agent
+### Goal: understand why one agent is slow
 
-1. **Measure L1 + L3** → run `agentsysperf run -b terminal-bench --num-tasks 2`
-2. **Fire analyzers** → cpu_bound, cache, memory_leak, memory_bandwidth all emit
-3. **Read verdicts**:
-   - If `core_bound` → profile with VTune; optimize hot loop
-   - If `memory_bound` → measure scaling; find knee; classify bottleneck at saturation
-   - If `memory_leak` → check RSS growth; investigate object lifetime
+1. **Measure L1 + L3:** `agentsysperf run -b terminal-bench --tasks <task>` (on a host
+   with `perf` access; `preflight` says).
+2. **Read the per-span verdicts** in the report: `cpu_bound`, `cache`, `memory_leak`,
+   `memory_bandwidth`, `breakdown`.
+3. If `io_bound` and `inference_dominant`: the agent waits on the model; the hardware
+   under test is barely in the picture. Replay the LLM (`--replay`) to measure the rest.
+   If `core_bound`: profile the hot loop. If `memory_bound`: the pattern
+   `memory_bandwidth` matched is NOT VALID for a sandbox task (§4).
 
-### Goal: Find concurrency saturation
+### Goal: find where concurrency saturates
 
-1. **Run scaling sweep** → `agentsysperf sweep run` (add `--dry-run` for a synthetic pipeline check)
-2. **ScalingAnalyzer** → emits knee + bottleneck classification
-3. **Next steps**:
-   - Knee > 1.0 → CPU has headroom; add more agents or optimize other subsystem
-   - Knee = 1.0 → saturation at 1 agent/vCPU; optimize within agent
-   - Bottleneck = scheduler → reduce concurrency or pin threads
+1. **Run a sweep:** `agentsysperf sweep run --fixture <f.jsonl>` (Harbor at rising
+   density) or a `run-streams --rungs` ladder (task-sized slots; `docs/STREAMS.md`).
+2. **Read `scaling`** for the knee and the bottleneck, and **`task_signature`** for which
+   resource each rung drew on.
+3. Knee below 1 agent per vCPU: optimize within the agent. Above: the limiter is
+   elsewhere (I/O, the network, an external service, provisioning).
 
-### Goal: Understand per-phase resource consumption
+### Goal: understand per-phase resource consumption
 
-1. **Tag spans with phases** → `with track_span(..., phase="reason"):`
-2. **Run benchmark** → `agentsysperf run -b terminal-bench --num-tasks 5`
-3. **PhaseProfiler** → emits per-phase IPC, cache miss, wall-clock %
-4. **Breakdown** → emits same table per span kind
-5. **Correlate**: If "reason" has low IPC, optimize inference; if "retrieve" has high cache miss, optimize embeddings
+1. **Tag spans with phases** (the built-in loops already do).
+2. **Run the benchmark** and read `phase_profiler` and `breakdown` together: one gives
+   per-phase hardware figures, the other the time attribution.
+3. If `reason` has low IPC on a local model, the inference stack is the target; if
+   `act` dominates, the tools are; if orchestration is heavy, the framework is.
 
 ---
 
 ## Configuring Analyzers
 
-### Skipping an analyzer
+**Skipping an analyzer.** Analyzers fire when their input layers are present. To stop one,
+do not collect its layer: choose a measurement profile without it
+(`agentsysperf measurements profiles`, `docs/CONFIGURATION.md`), or uninstall the package
+that provides it.
 
-Analyzers are discovered from installed packages and fire when their required
-input layers are present. To stop one from firing, don't collect its input
-layer (e.g. run without `perfspect`), or uninstall the package that provides it
-(e.g. the optional Intel-only `agentsysperf-emon` plugin).
+**Thresholds** are module-level constants (see `src/agentsysperf/analyzers/<name>.py`).
+Edit locally for your platform and re-run `agentsysperf analyze`; thresholds take effect
+immediately. The `cpu_bound` rules come from a calibration on labelled archetypes that you
+can re-run on your own hardware (`src/agentsysperf/calibration/README.md`).
 
-### Override thresholds
-
-Thresholds are module-level constants (see `src/analyzers/<name>.py`). Edit locally for your platform:
-
-```python
-# src/analyzers/cpu_bound.py
-CPU_SATURATION_PEAK = 95.0  # ← tune for your workload
-```
-
-Re-run analysis: thresholds take effect immediately.
-
-### Plugin your own analyzer
-
-See `docs/PLUGIN_DEVELOPMENT.md` → "Writing an Analyzer" for the entry-point template and registration.
+**Your own analyzer:** `docs/PLUGIN_DEVELOPMENT.md`, "Writing an Analyzer".
 
 ---
 
@@ -430,34 +379,41 @@ See `docs/PLUGIN_DEVELOPMENT.md` → "Writing an Analyzer" for the entry-point t
 
 **Q: Why did an analyzer emit no verdict?**
 
-A: It likely couldn't find the required input layers. Check:
-```bash
-agentsysperf db show <run_id>  # see which layers were captured
-```
-If `l3` is missing, you need `kernel.perf_event_paranoid <= 1` or root access.
+The run's coverage line names it and the layer it needed. Check which layers reached the
+store with `agentsysperf db show <run_id>`. If `l3` is missing, you need
+`kernel.perf_event_paranoid <= 1`, or another process held the PMU (`pgrep -a -x perf`).
 
-**Q: Why is my verdict confidence 0.5?**
+**Q: Why do all my tasks show the same confidence?**
 
-A: The analyzer hit a boundary condition (e.g., IPC exactly at a threshold, cache miss exactly 20%). Rerun with slightly different workload parameters to disambiguate.
+Because it belongs to the rule, not to the data: every task that falls in the same rule
+branch gets that branch's value ("What a verdict's confidence is", above). It does not
+mean the tasks measured alike, and a value near a threshold is not lower than one far
+past it. Compare the tasks' `evidence` instead: `agentsysperf analyze <output_dir>`
+prints it per verdict (`--format json` for all of it), and the store keeps it in
+`analyzer_verdicts.evidence`.
 
 **Q: Can I run all analyzers at once?**
 
-A: Yes. `agentsysperf run` and `agentsysperf analyze` auto-discover all registered analyzers. Disable specific ones with env vars or config if needed.
+Yes. `agentsysperf run` and `agentsysperf analyze` auto-discover every registered analyzer
+and fire the ones whose layers are present.
 
-**Q: What if I don't have EMON / perf access?**
+**Q: What if I have no `perf` access?**
 
-A: L1 analyzers (memory_leak, part of breakdown) still work. You'll miss L3-based verdicts (cpu_bound, cache, scaling). That's intentional: the suite honors "abort-don't-degrade" — better to emit fewer verdicts than incorrect ones.
+The L1 analyzers (`memory_leak`, the time columns of `breakdown`) still work; you lose the
+L3 verdicts (`cpu_bound`, `cache`). That is intentional: fewer verdicts, never invented
+ones.
 
-**Q: How do I export verdicts for reporting?**
+**Q: How do I export verdicts?**
 
-A: Use `agentsysperf report <run_id> --format md` or `--format pptx`. Verdicts are baked into the report with evidence and recommendations.
+`agentsysperf report <run_id> --format md` (or `pptx`) bakes them in with evidence and
+recommendations; `agentsysperf export <out> --table analyzer_verdicts` writes the table
+as Parquet.
 
 ---
 
 ## References
 
-- **Top-Down Microarchitecture Analysis (TMA):** https://www.intel.com/content/www/us/en/developer/articles/technical/top-down-microarchitecture-analysis.html
-- **EMAT (Elastic Memorylatency Analyzer):** emat-benchmark on GitHub
-- **Kneedle algorithm:** arXiv:1411.2312v1 (max-distance-from-chord knee detection)
-- **AgentSysPerf Design:** `docs/methodology/DESIGN.md`
-- **Integrity Principles:** README, *Integrity principles*
+- Top-Down Microarchitecture Analysis (TMA):
+  https://www.intel.com/content/www/us/en/developer/articles/technical/top-down-microarchitecture-analysis.html
+- Kneedle knee detection: arXiv:1411.2312v1
+- `docs/methodology/DESIGN.md`, and README *Integrity principles*

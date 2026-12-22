@@ -374,7 +374,8 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "No TMA for this run \u2014 it was not perfspect-armed (spans under 30 s produce no perfspect rows at all)."
         }
       },
       "options": {
@@ -383,7 +384,8 @@
         },
         "orientation": "horizontal",
         "showValue": "auto"
-      }
+      },
+      "description": "Populates only on runs whose measurement roster included `perfspect` AND whose summary CSV carried TMA_*(%) columns \u2014 2 of 81 stored runs. Empty here means the run was not PMU-armed, NOT that the workload retires nothing."
     },
     {
       "type": "barchart",
@@ -513,7 +515,8 @@
       "options": {
         "orientation": "horizontal",
         "showValue": "always"
-      }
+      },
+      "description": "Share of each task's own wall clock. Root tasks only: the exporter skips the phase pseudo-task verdicts, which are 100%-orchestration by construction and used to make 80 of 144 samples exactly 0.0. A 0 here is therefore a real 0 \u2014 usually a task that ran to the harness cap without ever calling the model. Wall clock, not CPU work: 'inference' is the driver blocking on a remote HTTPS call, and nothing in this project measures the device that served it."
     },
     {
       "type": "barchart",
@@ -534,13 +537,15 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "noValue": "Not measured on any stored run \u2014 no l3 sub-span records exist for execution spans (execution_hw on 0 of 201 breakdown verdicts). This is an absence, not an IPC of 0."
         }
       },
       "options": {
         "orientation": "horizontal",
         "showValue": "always"
-      }
+      },
+      "description": "Requires l3 sub-span records on execution-kind spans, which the breakdown analyzer rolls up into `execution_hw`. That key is present on 0 of 201 stored breakdown verdicts, so this panel is empty for every run in the store today. It is wired, not fabricated: arm `l3_perf` at sub-span scope and it fills."
     },
     {
       "type": "barchart",

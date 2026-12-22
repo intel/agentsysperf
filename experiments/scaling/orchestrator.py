@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import queue
 import subprocess
 import sys
 import time
@@ -65,6 +66,10 @@ class ExperimentResult:
                 "placement": self.config.placement.value,
                 "phase_mix": self.config.phase_mix.value,
                 "cores_per_agent": self.config.cores_per_agent,
+                # Recorded because it decides whether a density was contended at
+                # all: without it a reader cannot tell a dedicated-core cell from
+                # one where N agents shared the same cores.
+                "oversubscribe": self.config.oversubscribe,
             },
             "mean_throughput_turns_per_s": self.mean_throughput(),
             "aggregate_throughput_turns_per_s": self.aggregate_throughput(),
@@ -224,9 +229,23 @@ def run_experiment(
     if verbose:
         print(f"  │  All {config.density} agents started simultaneously")
 
-    # Wait for all agents to finish
+    # Wait for all agents to finish, draining the result queue AS THEY FINISH.
+    # Joining first deadlocks at high density: every agent puts its result on one
+    # shared Queue, whose feeder thread blocks once the underlying pipe (64 KB)
+    # fills. With 64 agents x ~3 KB of turn data the pipe fills after ~20 puts,
+    # so the remaining agents sit in futex_wait forever while the orchestrator
+    # sits in join() and never reads. Observed: d64 hung with 57 live children.
+    agent_results: List[AgentResult] = []
+    deadline = time.time() + config.agent_timeout_s
+    while len(agent_results) < len(processes) and time.time() < deadline:
+        try:
+            agent_results.append(result_queue.get(timeout=1.0))
+        except queue.Empty:
+            if not any(p.is_alive() for p in processes):
+                break
+
     for p in processes:
-        p.join(timeout=config.agent_timeout_s)
+        p.join(timeout=5)
         if p.is_alive():
             p.terminate()
             p.join(timeout=5)
@@ -237,12 +256,11 @@ def run_experiment(
     time.sleep(config.emon_cooldown_s)
     _stop_emon(emon_proc)
 
-    # Collect results from queue
-    agent_results = []
-    while not result_queue.empty():
+    # Sweep up anything that landed during the join/cooldown above
+    while True:
         try:
             agent_results.append(result_queue.get_nowait())
-        except Exception:
+        except (queue.Empty, OSError, ValueError):
             break
 
     # Sort by agent_id

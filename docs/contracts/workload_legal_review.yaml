@@ -9,8 +9,8 @@
 # =============================================================================
 # AgentSysPerf — Reference Workload: legal_review
 # =============================================================================
-# This is the canonical multi-step agentic workload from the worked example
-# earlier in the design discussion. Other reference workloads (rag_qa,
+# This is the canonical multi-step agentic workload, the worked example of
+# docs/methodology/DESIGN.md §7.1. Other reference workloads (rag_qa,
 # code_agent, customer_support, research, mixed_realistic) follow the same
 # schema.
 # =============================================================================

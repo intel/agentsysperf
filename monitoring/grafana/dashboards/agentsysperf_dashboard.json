@@ -1,0 +1,646 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "type": "row",
+      "title": "Overview",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false
+    },
+    {
+      "type": "stat",
+      "title": "Total Tasks",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "count(agentsysperf_task_duration_seconds{run_id=\"$run_id\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Avg Duration",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "avg(agentsysperf_task_duration_seconds{run_id=\"$run_id\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Avg IPC",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "avg(agentsysperf_task_ipc{run_id=\"$run_id\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Avg Cache Miss %",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "avg(agentsysperf_task_cache_miss_percent{run_id=\"$run_id\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Avg CPU Utilization",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "avg(agentsysperf_task_cpu_utilization_percent{run_id=\"$run_id\"})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Peak Memory (MB)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "targets": [
+        {
+          "expr": "max(agentsysperf_task_memory_rss_bytes{run_id=\"$run_id\"}) / 1048576",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "CPU Performance",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "collapsed": false
+    },
+    {
+      "type": "barchart",
+      "title": "Task Duration (seconds)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 11
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_duration_seconds{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "{{workload}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "CPU Time (seconds)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 11
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_cpu_time_seconds{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "{{workload}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Memory & Cache",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "collapsed": false
+    },
+    {
+      "type": "barchart",
+      "title": "Peak RSS (MB)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_memory_rss_bytes{run_id=\"$run_id\", workload=~\"$workload\"} / 1048576",
+          "legendFormat": "{{workload}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decmbytes"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Cache Miss Rate (%)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_cache_miss_percent{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "{{workload}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Top-Down Microarchitecture Analysis (TMA)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "collapsed": false
+    },
+    {
+      "type": "barchart",
+      "title": "TMA L1 Breakdown",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 0,
+        "y": 31
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_tma_frontend_bound_ratio{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "Frontend Bound",
+          "refId": "A"
+        },
+        {
+          "expr": "agentsysperf_tma_bad_speculation_ratio{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "Bad Speculation",
+          "refId": "B"
+        },
+        {
+          "expr": "agentsysperf_tma_backend_bound_ratio{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "Backend Bound",
+          "refId": "C"
+        },
+        {
+          "expr": "agentsysperf_tma_retiring_ratio{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "Retiring",
+          "refId": "D"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No TMA for this run \u2014 it was not perfspect-armed (spans under 30 s produce no perfspect rows at all)."
+        }
+      },
+      "options": {
+        "stacking": {
+          "mode": "normal"
+        },
+        "orientation": "horizontal",
+        "showValue": "auto"
+      },
+      "description": "Populates only on runs whose measurement roster included `perfspect` AND whose summary CSV carried TMA_*(%) columns \u2014 2 of 81 stored runs. Empty here means the run was not PMU-armed, NOT that the workload retires nothing."
+    },
+    {
+      "type": "barchart",
+      "title": "Instructions Per Cycle (IPC)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 31
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_ipc{run_id=\"$run_id\", workload=~\"$workload\"}",
+          "legendFormat": "{{workload}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Per-Workload Comparison",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "collapsed": false
+    },
+    {
+      "type": "table",
+      "title": "Workload Summary Table",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_task_duration_seconds{run_id=\"$run_id\"}",
+          "legendFormat": "Duration (s)",
+          "refId": "A",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "agentsysperf_task_cpu_time_seconds{run_id=\"$run_id\"}",
+          "legendFormat": "CPU Time (s)",
+          "refId": "B",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "agentsysperf_task_ipc{run_id=\"$run_id\"}",
+          "legendFormat": "IPC",
+          "refId": "C",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "agentsysperf_task_cache_miss_percent{run_id=\"$run_id\"}",
+          "legendFormat": "Cache Miss %",
+          "refId": "D",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "expr": "agentsysperf_task_memory_rss_bytes{run_id=\"$run_id\"} / 1048576",
+          "legendFormat": "RSS (MB)",
+          "refId": "E",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Phase Breakdown \u2014 Orchestration / Execution / Inference",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 50
+      },
+      "collapsed": false
+    },
+    {
+      "type": "barchart",
+      "title": "Time Share by Phase (%)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 51
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_phase_time_percent{run_id=\"$run_id\"}",
+          "legendFormat": "{{phase}} \u2014 {{task_id}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "description": "Share of each task's own wall clock. Root tasks only: the exporter skips the phase pseudo-task verdicts, which are 100%-orchestration by construction and used to make 80 of 144 samples exactly 0.0. A 0 here is therefore a real 0 \u2014 usually a task that ran to the harness cap without ever calling the model. Wall clock, not CPU work: 'inference' is the driver blocking on a remote HTTPS call, and nothing in this project measures the device that served it."
+    },
+    {
+      "type": "barchart",
+      "title": "Execution-Phase IPC (instruction-weighted)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 51
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_phase_execution_ipc{run_id=\"$run_id\"}",
+          "legendFormat": "{{task_id}} ({{scope}})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No l3 sub-span records on execution spans for this run \u2014 arm `l3_perf` at sub-span scope. This is an absence, not an IPC of 0."
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "description": "Instruction-weighted rollup of the l3 sub-spans on execution-kind spans, via the breakdown analyzer's `execution_hw`. This panel was empty for a long time and the reason was misdiagnosed as missing data: the records existed (151 of them), but the analyzer read `instructions`/`cycles` from the payload's top level, where the l3 probe has never put them \u2014 they live under `events`. Fixed; the rollup now lands on the 21 stored verdicts whose tasks have per-phase l3 sub-spans. The rest genuinely have none.\n\nRead the `scope` label before reading the number. `node` means `perf -a`: the host's IPC while the execution phases ran, everything else on the box included \u2014 not the phases' own. `unrecorded` means the row predates scope being stored, and the default then was also `perf -a`."
+    },
+    {
+      "type": "barchart",
+      "title": "Inference Tokens (in/out)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_phase_tokens_total{run_id=\"$run_id\"}",
+          "legendFormat": "{{direction}} \u2014 {{task_id}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Inference Cost (USD)",
+      "datasource": "Prometheus",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "targets": [
+        {
+          "expr": "agentsysperf_phase_cost_usd{run_id=\"$run_id\"}",
+          "legendFormat": "{{task_id}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      }
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "tags": [
+    "agentsysperf",
+    "benchmark",
+    "cpu",
+    "intel"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "run_id",
+        "label": "Run ID",
+        "type": "query",
+        "datasource": "Prometheus",
+        "query": "label_values(agentsysperf_task_duration_seconds, run_id)",
+        "refresh": 2,
+        "sort": 2
+      },
+      {
+        "name": "workload",
+        "label": "Workload",
+        "type": "query",
+        "datasource": "Prometheus",
+        "query": "label_values(agentsysperf_task_duration_seconds{run_id=\"$run_id\"}, workload)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "AgentSysPerf Benchmark Dashboard",
+  "uid": "agentsysperf-main",
+  "version": 1
+}

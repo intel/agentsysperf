@@ -1,0 +1,416 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# Defaults for the agentsysperf-driver chart.
+#
+# The defaults run the SAFEST useful thing: the synthetic_cpu smoke run, which needs
+# no LLM key, no network and no sandbox router. Everything that made the hand-written
+# manifests in deploy/driver/ specific to one cluster is a value here — image, node,
+# storage class, namespaces, the repo path — so a teammate changes values, not YAML.
+
+# ─── image ───────────────────────────────────────────────────────────────────────
+image:
+  # Built from deploy/driver/Dockerfile with the REPO ROOT as context, as root (k8s.io,
+  # the containerd namespace the kubelet reads, belongs to the rootful containerd):
+  #   sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
+  #     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.0 .
+  repository: agentsysperf-driver
+  # "" = the chart's appVersion, the tag the build above gives the image.
+  tag: ""
+  # `Never` matches the hand-written Jobs: the image is built on the node, not pushed
+  # to a registry, so a pull would fail. Set to IfNotPresent once it has a registry.
+  pullPolicy: Never
+imagePullSecrets: []
+
+# ─── what to run ─────────────────────────────────────────────────────────────────
+run:
+  # false installs the RBAC and volumes without starting a run — useful for setting a
+  # cluster up once, then driving runs from elsewhere against the same claims.
+  enabled: true
+  # One knob rather than a value per CLI flag, because `agentsysperf run` has far more
+  # flags than a chart should try to mirror, and a half-mirrored CLI is worse than
+  # none. Override the whole list; see this chart's README for worked examples.
+  command: [agentsysperf]
+  args:
+    - run
+    - -b
+    - synthetic_cpu
+    - --agent
+    - noop
+    - --tasks
+    - linalg
+    - --measurement-profile
+    - density
+  # The model a run falls back to when `args` names no --model: appended as
+  # `--model <defaultModel>`. Under toolkit.enabled the contract's AGENTSYSPERF_LLM_MODEL
+  # (the model the cluster's gateway serves) takes its place when set, and a --model in
+  # `args` wins over both. "" appends nothing. presets/tb2-gateway.yaml sets it.
+  defaultModel: ""
+  # backoffLimit 0 on purpose, same reason as the hand-written Jobs: a silent retry
+  # writes a second run row and makes "what did this Job measure" ambiguous. With
+  # parallelism>1 it is each shard's own limit (backoffLimitPerIndex), so a shard that
+  # fails does not stop the others.
+  backoffLimit: 0
+  # >1 fans out: N concurrent driver pods, one scored task each, with
+  # Kubernetes' Job controller owning the concurrency rather than an asyncio loop.
+  # Switches the Job to completionMode: Indexed and gives each pod its own
+  # $AGENTSYSPERF_HOME of shard-$SHARD, so N pods share one volume without two SQLite
+  # writers. A ReadWriteOnce claim is not the constraint it looks like: the PV is
+  # node-pinned, so the pods co-schedule there anyway.
+  #
+  # WHAT IT MEASURES, and what it must not be confused with: this is a CAPACITY
+  # experiment — does the cluster sustain N concurrent scored runs, and how do latency
+  # and `admit` move as N rises. It is NOT a density sweep. Driver pods are
+  # scheduler-placed, task pods are not CPU-pinned, and the `density` measurement
+  # profile carries no PMU layer at N>1 by design. **Never plot these numbers on the
+  # same axis as a density-sweep curve** — different basis, different question.
+  parallelism: 1
+  # Leave unset to let the Job live after completion for `kubectl logs`. Seconds.
+  ttlSecondsAfterFinished: null
+  # Wall-clock ceiling for the whole Job (seconds); null = no deadline. The pod's
+  # per-exec timeout is separate (--timeout on the driver). Size this ABOVE the
+  # worst case: SWE-bench Verified declares a 3000 s agent timeout per instance, so
+  # a multi-instance scored run needs headroom well past 3000 s × instances — a
+  # deadline that truncates a scored run records a harness timeout as a benchmark
+  # result. Keep null unless you know the run's bound.
+  activeDeadlineSeconds: null
+  # Seconds between the kubelet's SIGTERM and its SIGKILL. The driver turns SIGTERM
+  # into a clean stop that deletes the run's Sandboxes; 30 s (the default) is not
+  # always enough for a wide rung's sweep.
+  terminationGracePeriodSeconds: 120
+
+# ─── run-streams ─────────────────────────────────────────────────────────────────
+# enabled=true replaces run.command/run.args with a run-streams LADDER: Terminal-Bench
+# tasks driven concurrently through image-mode Sandbox pods, one rung per slot count,
+# each task run stored as <prefix>_n<N>_s<slot>_<task>[_r<k>] (one ladder on the
+# dashboard's Streams pages; docs/STREAMS.md). The defaults
+# are scripts/run-streams/backend_ladder.sh's — same 10 tasks, multiple and env; the
+# replay fixture is yours to supply in both — so a rung run as a Job is comparable
+# with one run from a host.
+streams:
+  enabled: false
+  rungs: [1, 8, 16]
+  # Screened for python3 AND pip (scripts/screen_task_images.sh): a task image
+  # without either hangs its Sandbox until --timeout, so run-streams refuses (exit 2)
+  # a task here that the shipped screen (agentsysperf/data/tb2_screen.json) failed.
+  tasks: [cancel-async-tasks, circuit-fibsqrt, custom-memory-heap-crash, distribution-search,
+          fix-git, gcode-to-text, headless-terminal, regex-chess, video-processing, vulnerable-secret]
+  streamMultiple: 3.0
+  timeout: 900
+  # Path, inside the driver pod, of a replay fixture you recorded (`agentsysperf run
+  # ... --record`). The image ships none: fixtures/ holds only a format placeholder
+  # whose every lookup misses, and a miss ends the trial. Mount a recorded fixture
+  # where the pod can read it (under the persistence.mode=hostPath store, seen at
+  # /work/results, or a devRepoMount checkout) and name it here. "" = live LLM: set
+  # `model` and an endpoint (the toolkit contract supplies OPENAI_API_BASE + key).
+  replay: ""
+  # true refuses to render a ladder while `replay` is empty. presets/streams-replay.yaml
+  # sets it, so a replay quickstart fails at install time, not as a ladder of misses.
+  requireReplay: false
+  model: ""
+  # The warm pool the CPU admission gate reads. "" = the contract's
+  # AGENTSYSPERF_SANDBOX_POOL, else the backend discovers it (and refuses if two
+  # pools are ready). A literal here went stale once: `python-pool` had 0 ready.
+  pool: ""
+  # Task-pod nodes. [] = the contract's AGENTSYSPERF_SANDBOX_NODES, else the driver
+  # pod's own node. Values here win over the contract.
+  nodes: []
+  # "" = derived from nodes: one node pinned, several spread.
+  # pinned — every task pod on nodes[0].
+  # spread — round-robin over nodes (two or more) from this one driver.
+  # lockstep (one driver per node, rungs stepped together) is not a Job yet; run
+  # scripts/run-streams/multinode_lockstep.sh from a host.
+  placement: ""
+  launchStagger: 0
+  # "" = the release name, with - as _. Rung N's rows are <prefix>_n<N>_s<slot>_<task>[_r<k>].
+  runIdPrefix: ""
+  # Each rung's <prefix>_n<N>__nodewindow row: the node-scoped layers, and the driver,
+  # router, sandbox and store load read by the role observers (deploy/cluster/).
+  nodeWindow: true
+  extraArgs: []
+  # Driver pod requests when `resources` is empty: base + perSlot x the largest rung.
+  # N slots are N worker processes plus N replay proxies in this ONE pod. Measured
+  # from the host driver at N=16 (2026-10-08): ~0.03 CPU and ~290 MB RSS per worker
+  # on average; the figures below carry headroom for process start-up. The memory
+  # limit is the request x 1.5, and there is no CPU limit (see `resources`).
+  baseMilliCpu: 1000
+  perSlotMilliCpu: 100
+  baseMemoryMi: 512
+  perSlotMemoryMi: 400
+
+# ─── Enterprise Agent Toolkit contract ───────────────────────────────────────────
+# The cluster's facts are published once (docs/TOOLKIT_ONBOARDING.md §2): ConfigMap
+# `clusterEnv` (driver image, ServiceAccount, placement, proxy, gateway/router/Langfuse/
+# Pushgateway URLs) plus the Secrets below. enabled=true reads them, so a run needs no
+# cluster-specific values; every preset in presets/ sets it. Ownership: the contract
+# owns image, placement, secrets and RBAC; presets own the run; your --set owns the rest.
+#
+# The ConfigMap is read at install time with Helm `lookup`, which needs a live
+# cluster: `helm template` and a client-side --dry-run cannot see it (use
+# --dry-run=server), unless clusterEnvValues carries the same keys. Its
+# AGENTSYSPERF_CONTRACT_VERSION (absent = 1) must be 1 or 1.x: another major is refused.
+toolkit:
+  enabled: false
+  clusterEnv: asp-cluster-env
+  clusterEnvValues: {}
+  # Secret key `dsn` -> AGENTSYSPERF_STORE_URL. Required: a run must not write its
+  # results to an emptyDir nobody reads. The ONLY store setting under the toolkit: to
+  # keep a run's rows out of the shared store, name another Secret whose `dsn` is
+  # another database. postgresql.* below is refused with enabled=true, because this
+  # Secret would win over it.
+  storeSecret: asp-pg-dsn
+  # Secret key OPENAI_API_KEY (a non-admin gateway key). Optional: replay needs none.
+  llmKeySecret: asp-litellm-key
+  # Overrides the ConfigMap's AGENTSYSPERF_DRIVER_IMAGE, e.g. to try a local build. Runs
+  # record the image they ran, and the ConfigMap's beside it (contract_driver_image).
+  image: ""
+
+# ─── placement ───────────────────────────────────────────────────────────────────
+# Both empty by default: the published image is schedulable anywhere. `nodeName` only
+# exists because the dev repo-mount mode below pins the pod to the node holding the
+# checkout, and because placement affects every latency number, so it is worth being
+# able to state it explicitly rather than let the scheduler decide silently.
+nodeName: ""
+nodeSelector: {}
+tolerations: []
+# Empty = BestEffort, which is wrong for a measurement pod: an unrequested driver is
+# preemptible and its scheduling is not reproducible, so latency drifts with the
+# node's other tenants. SET requests. Do NOT set a CPU *limit*: a CPU limit means CFS
+# throttling, and a throttled driver inflates every wall-clock phase — you would read
+# your own cgroup as workload latency. Recommended starting point (tune per node):
+#   requests: { cpu: "2", memory: 4Gi }
+#   limits:   { memory: 8Gi }          # memory limit only — no cpu limit
+resources: {}
+
+# Non-root: the image's user asp (10001:10001), no privilege escalation, no capabilities,
+# and the runtime's default seccomp profile. The image sets HOME explicitly, which is what
+# makes another UID safe too (Path.home() consults $HOME before pwd). Under
+# persistence.mode=hostPath the pod runs as persistence.hostPathRunAs instead (below).
+# To drop a key, set it to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities: {drop: [ALL]}
+
+# ─── identity and RBAC ───────────────────────────────────────────────────────────
+serviceAccount:
+  create: true
+  # "" = release-qualified (<release>-agentsysperf-driver). A fixed name made every
+  # second release fail on a ServiceAccount the first one owns.
+  name: ""
+
+rbac:
+  # The driver's reads, the run-streams pool reads and the experiment Lease. See
+  # deploy/driver/rbac.yaml for the per-verb justification; this chart reproduces those
+  # rules, not new ones.
+  create: true
+  # Image mode creates and deletes a Sandbox CR per task; pool mode does not. Split so
+  # a pool-only deployment is not handed write access it never uses. Any SCORED run
+  # needs image mode.
+  imageMode: true
+  # `get balloonspolicies` in kube-system — the sandbox pods' declared cpuset width,
+  # which is the CPU admission basis for `run-streams --sandbox`. The one grant outside
+  # the driver's own namespace. Disable if the cluster does not run the NRI balloons
+  # plugin, in which case CPU admission has no basis to read and must be given one.
+  balloonPolicy:
+    enabled: true
+    namespace: kube-system
+
+# ─── the sandbox router's bearer token ───────────────────────────────────────────
+# Injected as $SANDBOX_ROUTER_TOKEN from a Secret the kubelet mounts, which is why
+# `get secrets` is absent from the RBAC above: injecting is strictly narrower than
+# granting the Secret API. Disable for runs that never touch the router (the default
+# synthetic_cpu run does not) — though leaving it on is harmless if the Secret exists.
+# Under toolkit.enabled the contract's AGENTSYSPERF_ROUTER_TOKEN_SECRET and
+# AGENTSYSPERF_ROUTER_TOKEN_SECRET_KEY, when present, name the Secret and its key
+# instead (the contract owns secrets); absent, these two apply.
+router:
+  token:
+    enabled: true
+    secretName: sandbox-router-auth
+    secretKey: ROUTER_AUTH_TOKEN
+    # The Job will not start if the Secret is missing. Set true to tolerate that, at
+    # the cost of a router run failing later with a 401 instead of failing to schedule.
+    optional: false
+
+# ─── the task pods' egress ───────────────────────────────────────────────────────
+# Task pods run agent-written code. enabled=true adds a NetworkPolicy
+# (templates/networkpolicy.yaml) that lets AgentSysPerf's task pods, and only them, reach
+# what is listed below and nothing else. Never the cluster's resolver: it answers every
+# internal Service name. Set it once per cluster, on the release that installs the RBAC
+# (asp-runner, docs/TOOLKIT_ONBOARDING.md section 2), in agent-sandbox-system.
+#
+# The task pods need the package indexes (their runtime pip-installs its server at start,
+# and many tasks install packages), so one of:
+#   behind a proxy:   proxyCidrs + proxyPorts. The pods get the proxy as an IP and need no
+#                     DNS: pip, apt and git hand the names to the proxy.
+#   direct internet:  the contract's AGENTSYSPERF_SANDBOX_NAMESERVERS (public resolvers the
+#                     site lets DNS out to) and, off the Agent Toolkit, publicInternet.
+# On the Agent Toolkit, its own eat-sandbox-pool-egress already allows public addresses,
+# so direct internet needs no policy of ours; behind a proxy, this one adds the proxy.
+# Off the toolkit, nothing else selects the task pods, so their egress is whatever the
+# cluster gives until this is on: publicInternet gives them the toolkit's containment.
+sandboxEgress:
+  enabled: false
+  # Public addresses, all ports: 0.0.0.0/0 and ::/0 except private, link-local (cloud
+  # metadata) and carrier-grade-NAT ranges, as the Agent Toolkit allows its sandboxes.
+  publicInternet: false
+  # Resolvers the task pods may query on port 53, by address: the ones named in the
+  # contract's AGENTSYSPERF_SANDBOX_NAMESERVERS. Public ones are inside publicInternet
+  # already.
+  nameserverCidrs: []
+  # The proxy the task pods are handed (the contract's http(s)_proxy, passed as an IP),
+  # e.g. proxyCidrs: ["10.1.2.3/32"], proxyPorts: [3128]. CIDRs rather than one address,
+  # because a proxy name behind GSLB resolves to different addresses. Set both or
+  # neither. Whatever the proxy can reach, the task pods can reach through it: use one
+  # that goes to the internet only, or whose allowlist the site controls, and keep the
+  # ranges as narrow as its addresses allow.
+  proxyCidrs: []
+  proxyPorts: []
+
+# ─── storage ─────────────────────────────────────────────────────────────────────
+# Two claims, separate on purpose: losing the harbor cache costs a re-download, losing
+# results costs measurement history.
+#
+# READ BEFORE CHANGING `storageClass`: on a class with reclaimPolicy Delete (local-path
+# is one), deleting the PVC DESTROYS the results. Treat these as create-only. local-path
+# also cannot expand, so a size change means a new volume and a copy. And
+# WaitForFirstConsumer means the FIRST pod's scheduling silently pins every later pod
+# to that node — which is what makes persistence work, and why it pulls against
+# "schedulable anywhere".
+persistence:
+  # One of: pvc | hostPath | ephemeral
+  #
+  #   pvc        Cluster-managed claims. The durable default, and the only one that
+  #              survives the node.
+  #   hostPath   The OPERATOR'S OWN store on one node — i.e. ~/.agentsysperf, the same
+  #              directory `multinode_demo.py` and `agentsysperf analyze` already read.
+  #              Use this when the point of the run is to land rows in the live
+  #              dashboard with no import step. It gives up "schedulable anywhere":
+  #              set `nodeName`, or the mount lands on the wrong host's home.
+  #   ephemeral  emptyDir. Results are verifiable in-pod and vanish with it. Enough for
+  #              a smoke run, not for anything whose history you want.
+  mode: pvc
+  results:
+    existingClaim: ""
+    storageClass: local-path
+    size: 20Gi
+  harborCache:
+    existingClaim: ""
+    storageClass: local-path
+    size: 10Gi
+  # Used only when mode is hostPath. These are paths on the NODE, and the operator's
+  # own directories rather than anything this chart creates — which is the point, and
+  # why there is no default: with mode=hostPath both must be set or the render refuses.
+  #   results      the store the dashboard reads, e.g. /home/<user>/.agentsysperf
+  #   harborCache  harbor's task cache, e.g. /home/<user>/.cache/harbor
+  hostPath:
+    results: ""
+    harborCache: ""
+  # The uid:gid the pod runs as under hostPath, and in dev mode (devRepoMount): the owner of
+  # the directories above, or of the checkout, on the node, so the driver can read and
+  # write them. 0:0 runs it as root with its default capabilities, as before 2.0.0rc4.
+  hostPathRunAs: "0:0"
+
+# ─── dev mode: run from a host checkout instead of the image ──────────────────────
+# A stock python image plus the repo on a hostPath, for iterating without a rebuild.
+# Off by default because it pins the pod to one node and depends on a path outside the
+# cluster's control.
+#
+# Set `nodeName` above to the node holding the checkout when enabling this — the mount
+# will otherwise silently land on the wrong host or fail to schedule.
+devRepoMount:
+  enabled: false
+  # Overrides image.repository/tag when enabled, since the point is to NOT need a build.
+  image: python:3.12-slim
+  # Overrides run.command when enabled, and must: a stock python image has no
+  # `agentsysperf` console script, so the packaged entry point is not there to exec.
+  # The checkout is reached over PYTHONPATH instead (<hostPath>/src, the src layout),
+  # which only `-m` can use.
+  command: [python, -m, agentsysperf.cli]
+  # The checkout on the node, e.g. /home/<user>/agentsysperf. Required when enabled.
+  hostPath: ""
+  # Appended to PYTHONPATH so the checkout's venv site-packages is importable.
+  venvSitePackages: .venv/lib/python3.12/site-packages
+  # harbor's task cache on the host, mounted read-only: resolving a task must not be
+  # able to mutate the host's cache from inside a pod. E.g. /home/<user>/.cache/harbor;
+  # required when enabled.
+  harborCacheHostPath: ""
+
+# ─── result store (PostgreSQL, optional) ───────────────────────────────────────────
+# With nothing set here the driver writes the SQLite results.db under `persistence`
+# above — the zero-config default. Set one of these to write to PostgreSQL instead; an
+# unreachable server then aborts the run rather than falling back to the file:
+#
+#   deploy: false (default) — REUSE an existing PostgreSQL via `url` or `urlSecret`;
+#     point it at the cluster's server (the toolkit's pgvector). This is the
+#     toolkit-integrated path, and it is why the chart declares no Postgres subchart
+#     dependency.
+#
+#   deploy: true — this chart brings up its OWN single-pod PostgreSQL and wires `url`
+#     automatically from `auth` below, so agentsysperf runs STANDALONE with no toolkit.
+#     Leave `url` empty; it is derived. Not an HA database — a convenience for a
+#     self-contained run; use deploy: false + a managed server for anything durable.
+#
+# The resolved URL is injected as AGENTSYSPERF_STORE_URL. With toolkit.enabled none of
+# this block applies: the store is toolkit.storeSecret, and setting deploy, url or
+# urlSecret is refused, because that Secret would win over them.
+postgresql:
+  deploy: false
+  # Optional. With deploy=false and neither this nor urlSecret set, the driver writes
+  # the SQLite results.db under `persistence` instead. Ignored (derived) when
+  # deploy=true.   postgresql://user:password@host:5432/agentsysperf
+  url: ""
+  # Preferred for a real (deploy=false) server: source the URL from a Secret via
+  # secretKeyRef instead of inlining it, so the DB password stays out of Helm values
+  # and the pod spec. Takes precedence over `url`. This is how the toolkit wires the
+  # shared pgvector DSN — it projects secret `asp-pg-dsn` (key `dsn`) into the
+  # namespace, so `--set postgresql.urlSecret.secretName=asp-pg-dsn` is all that's
+  # needed for a release without toolkit.enabled. Ignored when deploy=true.
+  urlSecret:
+    secretName: ""
+    secretKey: dsn
+  # Used to build the URL and to initialize the bundled server when deploy=true.
+  # For a real (deploy=false) server, prefer creating the DB/role out of band and
+  # putting the credentials straight in `url`.
+  auth:
+    username: agentsysperf
+    # Empty = generated: a 32-character random password minted on first install and
+    # read back from the release's own Secret on every upgrade (`lookup`), so it stays
+    # stable without ever being written down here. Set it only to pin a known value.
+    # (A chart that ships a fixed default here is a chart whose database password is
+    # public.) `helm template` has no cluster to look up, so it mints a fresh one on
+    # every render.
+    password: ""
+    database: agentsysperf
+  # Bundled-server knobs (deploy=true only).
+  image: postgres:16
+  storage:
+    size: 10Gi
+    storageClass: ""          # "" = cluster default StorageClass
+  resources: {}
+
+# ─── extras ──────────────────────────────────────────────────────────────────────
+# Merged into the driver container's env. Use for OPENAI_API_KEY-style values via
+# valueFrom, or any AGENTSYSPERF_* override. (Prefer the `postgresql` block above for
+# the result store; an AGENTSYSPERF_STORE_DSN set here would take precedence over it.)
+extraEnv: []
+#  - name: OPENAI_API_KEY
+#    valueFrom:
+#      secretKeyRef: {name: llm-creds, key: OPENAI_API_KEY}
+# Appended to the container's envFrom (after the toolkit's ConfigMap when enabled).
+envFrom: []
+
+podAnnotations: {}
+nameOverride: ""
+fullnameOverride: ""

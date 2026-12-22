@@ -7,7 +7,7 @@
 #
 #============================ end_copyright_notice =============================
 
-"""Consolidate scattered AgentSysPerf results into the single canonical store (P10).
+"""Consolidate scattered AgentSysPerf results into the single canonical store.
 
 Idempotent, fail-loud, and SAFE BY DEFAULT:
   - DRY-RUN unless --apply: scans the source roots and reports exactly what it
@@ -15,7 +15,7 @@ Idempotent, fail-loud, and SAFE BY DEFAULT:
   - Never mutates originals: every source DB/JSON is opened READ-ONLY and copied
     into a FRESH $AGENTSYSPERF_HOME store. md5 of each source is checked before/after.
   - Source roots are CALLER-PROVIDED (--source-root, repeatable). Default is the
-    repo's docs/* (the demo corpus). The colleague's GNR runs live elsewhere —
+    repo's docs/* (the demo corpus). Runs stored anywhere else —
     point --source-root at their paths.
   - HARD RULE: never reads/writes harness/results or wss_orchestration_example
     (excluded explicitly).
@@ -29,10 +29,10 @@ What it consolidates per source dir:
 
 Usage:
     # see what would happen (writes nothing):
-    poetry run python scripts/migrate_to_unified_store.py
-    poetry run python scripts/migrate_to_unified_store.py --source-root /path/to/gnr/runs
+    python scripts/migrate_to_unified_store.py
+    python scripts/migrate_to_unified_store.py --source-root /path/to/gnr/runs
     # actually migrate:
-    AGENTSYSPERF_HOME=~/.agentsysperf poetry run python scripts/migrate_to_unified_store.py --apply
+    AGENTSYSPERF_HOME=~/.agentsysperf python scripts/migrate_to_unified_store.py --apply
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
 
 # Dirs we must NEVER read or write: committed baseline datasets and an
 # out-of-scope vendored example. Both are read-only by project rule.
@@ -159,7 +159,7 @@ def _copy_db_into_store(store, src_db: Path, *, default_run_id: str, benchmark: 
                 store.store_task_result(run_id=d["run_id"], task_id=d["task_id"], result=d)
         # analyzer_verdicts -> reconstruct AnalysisResult
         if "analyzer_verdicts" in src_tables:
-            from src.protocols import AnalysisResult
+            from agentsysperf.protocols import AnalysisResult
             byrun: Dict[str, list] = {}
             for r in conn.execute("SELECT * FROM src.analyzer_verdicts").fetchall():
                 cols = [c[1] for c in conn.execute("PRAGMA src.table_info(analyzer_verdicts)").fetchall()]
@@ -181,7 +181,7 @@ def _copy_db_into_store(store, src_db: Path, *, default_run_id: str, benchmark: 
 def _backfill_measurements(store, src_json: Path, *, run_id: str) -> int:
     """Backfill measurement_records.json into the store's measurements table.
     NET-NEW data (the old store_measurements was a no-op). Returns rows added."""
-    from src.protocols import MeasurementRecord
+    from agentsysperf.protocols import MeasurementRecord
     raw = json.loads(src_json.read_text())
     if not raw:
         return 0
@@ -237,8 +237,15 @@ def main() -> int:
 
     # APPLY: write into the canonical store. Record source md5s to assert
     # originals are untouched afterward.
-    from src.storage.sqlite_store import SQLiteResultStore
-    from src.home import default_db_path
+    from agentsysperf.home import store_dsn
+    if (store_dsn() or "").startswith(("postgresql://", "postgres://")):
+        # The copy is a SQLite ATTACH into a SQLite store; it cannot write Postgres.
+        print("\nAGENTSYSPERF_STORE_DSN is a Postgres store, but this migration writes "
+              "only a SQLite store; unset it to migrate into $AGENTSYSPERF_HOME.",
+              file=sys.stderr)
+        return 2
+    from agentsysperf.storage.sqlite_store import SQLiteResultStore
+    from agentsysperf.home import default_db_path
     store = SQLiteResultStore.open()
     print(f"\n=== APPLY -> {default_db_path()} ===")
 

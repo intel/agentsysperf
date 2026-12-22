@@ -1,0 +1,94 @@
+{{- /*
+Copyright (C) 2025-2026 Intel Corporation
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if and (or .Values.launch.jobs.enabled .Values.launchEnabled) (not .Values.networkPolicy.enabled) }}
+{{- fail "the launcher (launch.jobs.enabled or launchEnabled) needs networkPolicy.enabled: without it any pod in the cluster reaches the dashboard directly, past the ingress login." }}
+{{- end }}
+{{- /* Kubernetes reads an empty `from` as no restriction: every pod would be admitted. */}}
+{{- if and (or .Values.launch.jobs.enabled .Values.launchEnabled) (not .Values.networkPolicy.from) }}
+{{- fail "the launcher (launch.jobs.enabled or launchEnabled) needs networkPolicy.from to name who may connect: left empty, the policy admits every pod in the cluster, past the login." }}
+{{- end }}
+{{- if .Values.launch.jobs.enabled }}
+{{- /* A gateway in front signs people in (gatewayLogin): no Ingress, no basic-auth to check. */}}
+{{- if not .Values.launch.jobs.gatewayLogin }}
+{{- if not .Values.ingress.basicAuth.secretName }}
+{{- fail "launch.jobs.enabled starts cluster work from a button: set ingress.basicAuth.secretName (an htpasswd Secret) so the dashboard is not served without a login." }}
+{{- end }}
+{{- /*
+That login is the nginx basic-auth annotations on the dashboard's Ingress, and only
+ingress-nginx reads them: under another controller, or none (a cluster served by a
+Gateway), the page is served without asking. So the Ingress must be on, and its class
+must exist on the cluster with ingress-nginx's controller. Fails closed: `helm template`
+and a client-side --dry-run look nothing up, so they are refused too, and a lookup the
+installer may not make is an error.
+*/}}
+{{- if not (and .Values.ingress.enabled .Values.ingress.className) }}
+{{- fail "launch.jobs.enabled needs the dashboard's Ingress (ingress.enabled=true and ingress.className): its nginx basic-auth is the only login this chart can enforce." }}
+{{- end }}
+{{- $class := lookup "networking.k8s.io/v1" "IngressClass" "" .Values.ingress.className }}
+{{- $controller := dig "spec" "controller" "" $class }}
+{{- if not $class }}
+{{- fail (printf "launch.jobs.enabled: the cluster has no IngressClass %q (ingress.className), so nothing enforces the dashboard's nginx basic-auth and a button that starts cluster work would be served without a login. helm template and a client-side --dry-run cannot look the class up and are refused too: install against the cluster, or use --dry-run=server." .Values.ingress.className) }}
+{{- else if ne $controller "k8s.io/ingress-nginx" }}
+{{- fail (printf "launch.jobs.enabled: IngressClass %q (ingress.className) has controller %q, which does not read the nginx.ingress.kubernetes.io/auth-* annotations the dashboard's login is made of; only ingress-nginx (k8s.io/ingress-nginx) enforces it." .Values.ingress.className $controller) }}
+{{- end }}
+{{- else if .Values.ingress.enabled }}
+{{- fail "launch.jobs.gatewayLogin: the gateway in front is the login, so turn the chart's Ingress off (ingress.enabled=false): an Ingress without basic-auth would serve the launcher without one." }}
+{{- end }}
+{{- if not .Values.serviceAccount.create }}
+{{- fail "launch.jobs.enabled binds a Role to the dashboard's own ServiceAccount: keep serviceAccount.create=true." }}
+{{- end }}
+{{- $ns := .Values.launch.jobs.namespace }}
+{{- $name := include "asp-dashboard.fullname" . }}
+{{- /* Not in the release's namespace, so named like the cluster-scoped objects. */}}
+{{- $role := include "asp-dashboard.crossNamespaceName" . }}
+# What the Launch page's demos need in the driver's namespace, and nothing else: the
+# Job it creates references the store and key Secrets by name, and the kubelet injects
+# them, so this account never reads a Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $role }}-launch
+  namespace: {{ $ns }}
+  labels:
+    {{- include "asp-dashboard.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["asp-cluster-env"]
+    verbs: ["get"]
+  # Who holds the experiment lease, to say "busy, held by <run>" before a start.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["asp-experiment"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}-launch
+  namespace: {{ $ns }}
+  labels:
+    {{- include "asp-dashboard.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $role }}-launch
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,187 @@
+{{- /*
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+*/ -}}
+
+{{- if and .Values.rbac.create (not .Values.toolkit.enabled) }}
+{{- $sa := include "agentsysperf.serviceAccountName" . }}
+{{- $full := include "agentsysperf.fullname" . }}
+{{- $nodeReader := include "agentsysperf.crossNamespaceName" (list . "node-reader") }}
+{{- $balloonReader := include "agentsysperf.crossNamespaceName" (list . "balloon-reader") }}
+# These rules are deploy/driver/rbac.yaml, parameterized — the same grants, not new
+# ones. That file carries the per-verb justification and the list of grants
+# deliberately WITHHELD (secrets, pods/exec, nodes/proxy); read it before widening
+# anything here.
+#
+# What this release creates outside its own namespace (the ClusterRole and its binding,
+# the balloon-reader Role and binding) is named from the namespace and the release
+# (agentsysperf.crossNamespaceName): a release-qualified name alone still collided when
+# one release name was installed in two namespaces.
+---
+# Cluster-scoped because nodes are. Read-only: `.status.nodeInfo.containerRuntimeVersion`
+# is the runc-vs-Kata axis a provisioning number is meaningless without, and
+# `.status.allocatable.pods` with the pods already on a node is run-streams' maxPods
+# gate: pinned task pods skip the scheduler, so past maxPods the kubelet rejects them
+# and the tasks error instead of queueing. The pods filling a node belong to every
+# namespace, hence `list pods` here rather than in the namespaced Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $nodeReader }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $nodeReader }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $nodeReader }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+---
+# Namespaced reads, plus the SandboxClaim lifecycle. `watch` on sandboxclaims is not
+# optional and not guessable from the call site: create_sandbox() creates the CR with
+# the driver's own credentials and WATCHES it to resolve the assigned name. A missing
+# grant here presents as a benchmark result — the claim 403s, the task never runs, and
+# the run records 0/1 passed with reward=None. Check this Role before believing a zero.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxwarmpools"]
+    verbs: ["get", "list"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Read-only on sandboxes for EVERY mode, including pool-only: run-streams cleanup is
+  # a barrier that must prove zero rather than presume it, so it needs the LIST even
+  # when it never deletes. create/delete stay in the image-mode Role below.
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list"]
+  # One experiment at a time, cluster-wide: the driver holds Lease asp-experiment while
+  # it runs (src/agentsysperf/launch/lease.py). A second driver, or the dashboard, reads it
+  # and refuses to start.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["asp-experiment"]
+    verbs: ["get", "update", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.rbac.imageMode }}
+---
+# Image mode only: a Sandbox CR per task, deleted in teardown. `watch` again is not
+# optional — the SDK watches the CR for readiness instead of polling `get`, so a
+# get/create/delete-only Role passes every `kubectl auth can-i` check you would think
+# to run and then fails at the first real provision.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $full }}-image-mode
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $full }}-image-mode
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $full }}-image-mode
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.rbac.balloonPolicy.enabled }}
+---
+# The one grant outside the driver's namespace, kept a separate Role rather than folded
+# into a ClusterRole so the blast radius stays readable: `get` on one named CRD in
+# {{ .Values.rbac.balloonPolicy.namespace }} is the whole ask. The alternative for
+# learning the sandbox pods' cpuset width was `pods/exec`, which can run arbitrary
+# commands in every task container, and was declined for that reason.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $balloonReader }}
+  namespace: {{ .Values.rbac.balloonPolicy.namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["config.nri"]
+    resources: ["balloonspolicies"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $balloonReader }}
+  namespace: {{ .Values.rbac.balloonPolicy.namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $balloonReader }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

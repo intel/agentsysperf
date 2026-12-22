@@ -108,28 +108,77 @@ def _exec_command(cmd: str, work_dir: Path, timeout: float = 30.0) -> str:
         return ""
 
 
-def _collect_perf_summary(pid: int, duration_s: float) -> Dict[str, float]:
-    """Collect aggregated perf counters for this process (best-effort).
+_PERF_EVENTS = ("cycles,instructions,cache-references,cache-misses,"
+                "LLC-load-misses,context-switches")
 
-    Uses perf stat with a short snapshot. Returns empty dict if perf unavailable.
+
+def _perf_attach(pid: int):
+    """Attach ``perf stat`` to this process for the whole workload window.
+
+    Replaces a post-hoc snapshot that could not work: it ran
+    ``perf stat -p <pid> -- sleep 0.01`` *after* the turns had finished, and perf
+    refuses to combine ``-p`` with a command — every event came back
+    ``<not counted>``, so ``perf_events`` was ALWAYS ``{}``. Downstream,
+    ``analysis.py`` divided zero by zero into ``ipc = 0.0`` and ``llc_mpki = 0.0``,
+    which the dashboard then drew as flat zero lines instead of as missing data.
+
+    Scope caveat, recorded rather than hidden: ``-p`` follows this process's
+    threads only, so the ``act`` phase (a ``bash -c`` child) is not counted. For
+    these workloads act is well under 1% of turn time, so the counters describe
+    the reason phase.
+
+    Returns the Popen, or None if perf is unavailable.
     """
     import subprocess
 
-    events = "cycles,instructions,cache-references,cache-misses,LLC-load-misses,context-switches"
-    cmd = ["perf", "stat", "-e", events, "-x", ",", "-p", str(pid), "--", "sleep", "0.01"]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        counters = {}
-        for line in result.stderr.splitlines():
-            parts = line.strip().split(",")
-            if len(parts) >= 3:
+        return subprocess.Popen(
+            ["perf", "stat", "-e", _PERF_EVENTS, "-x", ",", "-p", str(pid)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def _perf_collect(proc) -> Dict[str, float]:
+    """Stop an attached ``perf stat`` and parse its counters (best-effort)."""
+    import signal
+    import subprocess
+
+    if proc is None:
+        return {}
+    counters: Dict[str, float] = {}
+    try:
+        proc.send_signal(signal.SIGINT)
+        _, err = proc.communicate(timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return {}
+    for line in (err or "").splitlines():
+        parts = line.strip().split(",")
+        if len(parts) >= 3:
+            try:
+                # parts[0] is "<not counted>" when the event never ran; float()
+                # raises and the key is skipped, so a partial multiplex shows up
+                # as a missing metric rather than as a zero.
+                name = parts[2].strip()
+                counters[name] = float(parts[0])
+            except (ValueError, IndexError):
+                continue
+            # Field 4 is the percentage of the window the counter was enabled.
+            # At high density many processes multiplex the same PMU, and perf then
+            # SCALES the count up to a full window. Ratios like IPC survive that,
+            # absolute counts are estimates — so publish the number instead of
+            # letting a scaled estimate pass for a direct measurement.
+            if len(parts) >= 5:
                 try:
-                    counters[parts[2].strip()] = float(parts[0])
+                    counters[f"{name}_enabled_pct"] = float(parts[4])
                 except (ValueError, IndexError):
                     pass
-        return counters
-    except (FileNotFoundError, subprocess.SubprocessError):
-        return {}
+    return counters
 
 
 def agent_worker(
@@ -169,9 +218,10 @@ def agent_worker(
         ))
         return
 
-    # Step 4: Run workload
+    # Step 4: Run workload, with the counters open across the whole window
     turn_durations = []
     pid = os.getpid()
+    perf_proc = _perf_attach(pid)
     start_time = time.time()
 
     try:
@@ -210,15 +260,15 @@ def agent_worker(
             turns_completed=len(turn_durations),
             total_duration_s=time.time() - start_time,
             turn_durations=turn_durations,
-            perf_events={},
+            perf_events=_perf_collect(perf_proc),
             error=str(e),
         ))
         return
 
     total_duration = time.time() - start_time
 
-    # Step 5: Quick perf snapshot (best-effort)
-    perf_events = _collect_perf_summary(pid, total_duration)
+    # Step 5: Close the counters — the window is exactly the turns above
+    perf_events = _perf_collect(perf_proc)
 
     # Step 6: Return results
     result_queue.put(AgentResult(

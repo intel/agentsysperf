@@ -1,0 +1,25 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+apiVersion: v2
+name: agentsysperf-driver
+description: The containerized AgentSysPerf driver as a Kubernetes Job, with the RBAC and volumes it needs
+type: application
+
+# Chart version is the chart's own, and moves when the templates change.
+version: 0.2.8
+# The agentsysperf package this chart was written against (pyproject `version`).
+appVersion: "2.0.0"
+
+keywords:
+  - benchmark
+  - agentic
+  - kubernetes
+home: https://github.com/intel/agentsysperf
+sources:
+  - https://github.com/intel/agentsysperf

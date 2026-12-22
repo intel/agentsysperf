@@ -19,7 +19,7 @@ unchanged (L1 < 1%, L3 perf-gated, PerfSpect/TMA heaviest).
 ### A. Docker (preferred, needs Docker + registry access)
 
 ```bash
-poetry run python scripts/push_to_prometheus.py --dashboard-only   # emit dashboard JSON
+python scripts/push_to_prometheus.py --dashboard-only   # emit dashboard JSON
 docker compose -f monitoring/docker-compose.yml up -d              # or: ./monitoring/up.sh
 ```
 
@@ -50,9 +50,9 @@ Override the binary location with `AGENTSYSPERF_MON_VENDOR=/path ./monitoring/ru
 
 ```bash
 # generate a quick L1 dataset (synthetic, no API key) ...
-poetry run python run_simple_benchmark.py
+python run_simple_benchmark.py
 # ... then push it + (re)emit the dashboard
-poetry run python scripts/push_to_prometheus.py \
+python scripts/push_to_prometheus.py \
   --records /tmp/agentsysperf_results/measurement_records.json --run-id simple_demo
 ```
 

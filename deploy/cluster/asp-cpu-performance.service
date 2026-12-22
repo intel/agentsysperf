@@ -1,0 +1,20 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+[Unit]
+Description=Pin CPU governor and EPP to performance (AgentSysPerf measurement baseline)
+Documentation=https://github.com/intel/agentsysperf/blob/main/docs/TOOLKIT_ONBOARDING.md
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$f" 2>/dev/null; done; for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do echo performance > "$f" 2>/dev/null; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target

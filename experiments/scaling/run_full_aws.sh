@@ -52,6 +52,7 @@ run_phase() {
 
     cd "${REPO_ROOT}"
 
+    # shellcheck disable=SC2086  # ${args} holds several options, split on purpose
     python -m experiments.scaling.run_experiment \
         ${args} \
         --turns ${TURNS} \
@@ -187,7 +188,7 @@ print(f'Combined {len(all_results)} configs into {combined}')
 cd /tmp/agentsysperf_aws
 tar czf "${PLATFORM}_${TIMESTAMP}.tar.gz" "${PLATFORM}_${TIMESTAMP}/"
 log "Tarball: /tmp/agentsysperf_aws/${PLATFORM}_${TIMESTAMP}.tar.gz"
-log "Size: $(du -sh /tmp/agentsysperf_aws/${PLATFORM}_${TIMESTAMP}.tar.gz | cut -f1)"
+log "Size: $(du -sh "/tmp/agentsysperf_aws/${PLATFORM}_${TIMESTAMP}.tar.gz" | cut -f1)"
 
 log ""
 log "To copy results:"

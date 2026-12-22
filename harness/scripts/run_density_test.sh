@@ -35,6 +35,7 @@ cd "$HARNESS"
 
 start_proxy() {
     echo "Starting replay proxy (flexible mode, trial=ab4183d383a978b2)..."
+    # shellcheck source=/dev/null  # the harness venv, created at install time
     source .venv/bin/activate
     python scripts/replay_proxy.py \
         --mode replay \
@@ -47,7 +48,7 @@ start_proxy() {
     echo "Proxy PID: $PROXY_PID"
 
     # Wait for proxy to be ready
-    for i in $(seq 1 15); do
+    for _ in $(seq 1 15); do
         if curl -s "http://localhost:$PROXY_PORT/healthz" > /dev/null 2>&1; then
             echo "Proxy ready."
             return 0

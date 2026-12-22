@@ -1,0 +1,116 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "AgentSysPerf Tool-Call Loop: Driver, Router & Sandbox Execution",
+    "quality_profile": "standard",
+    "views": [
+      {
+        "id": "happy-path",
+        "label": "Provision to teardown",
+        "focus": ["driver", "admit", "provision", "sandbox_cr", "sandbox_ready", "reason", "act", "exec", "router_svc", "commit", "teardown"],
+        "note": "The single evidenced path for the LiteLLM terminal loop: run_driver.py through sandbox teardown."
+      },
+      {
+        "id": "gaps",
+        "label": "What the code doesn't show",
+        "focus": ["retrieve", "langfuse"],
+        "note": "Retrieve has no live span in this loop; Langfuse instruments only the LLM call, not sandbox exec."
+      },
+      {
+        "id": "sandbox-lifecycle",
+        "label": "Provisioning and the router",
+        "focus": ["provision", "pool_claim", "sandbox_cr", "sandbox_ready", "exec", "router_svc", "teardown"],
+        "note": "Pool and image provisioning both resolve to the same router-fronted exec path."
+      }
+    ]
+  },
+  "lanes": [
+    { "id": "measurement", "label": "Measurement (L1 / L3, track_span)" },
+    { "id": "runtime", "label": "Agent Runtime Stages (Admit → Commit)" },
+    { "id": "tools", "label": "Tool Execution (Sandbox Provision)" },
+    { "id": "k8s", "label": "Kubernetes Service Entry Points" },
+    { "id": "observability", "label": "Observability (Langfuse, Trace)" }
+  ],
+  "phases": [
+    { "id": "provisioning", "label": "Provisioning (admit)", "fromCol": 0, "toCol": 2 },
+    { "id": "turn_loop", "label": "Turn loop (reason ↔ act)", "fromCol": 3, "toCol": 4, "variant": "emphasis" },
+    { "id": "finalize", "label": "Finalize (commit)", "fromCol": 5, "toCol": 5 }
+  ],
+  "groups": [
+    { "id": "not_observed", "label": "Defined in PHASE_ORDER, no live span found", "lane": "runtime", "fromCol": 2, "toCol": 2, "variant": "dashed" },
+    { "id": "turn_loop_group", "label": "repeats until turn_idx == max_turns or task complete", "lane": "runtime", "fromCol": 3, "toCol": 4, "variant": "emphasis" }
+  ],
+  "mainPath": ["driver", "admit", "provision", "sandbox_cr", "sandbox_ready", "reason", "act", "exec", "router_svc", "exec", "act", "commit", "teardown"],
+  "nodes": [
+    { "id": "driver", "lane": "runtime", "col": 0, "type": "backend", "label": "Driver Loop", "sublabel": "run_driver.py: run_benchmark()", "width": 138 },
+    { "id": "admit", "lane": "runtime", "col": 1, "type": "security", "label": "Admit", "sublabel": "phase_span(\"admit\") — governance", "tag": "harbor_adapter.py", "width": 138 },
+    { "id": "retrieve", "lane": "runtime", "col": 2, "type": "backend", "label": "Retrieve", "sublabel": "in PHASE_ORDER; no live span found here", "width": 195 },
+    { "id": "reason", "lane": "runtime", "col": 3, "type": "backend", "label": "Reason", "sublabel": "litellm.completion() turn", "tag": "phase=reason", "width": 138 },
+    { "id": "act", "lane": "runtime", "col": 4, "type": "backend", "label": "Act", "sublabel": "parse tool_calls, dispatch", "tag": "phase=act", "width": 138 },
+    { "id": "commit", "lane": "runtime", "col": 5, "type": "security", "label": "Commit", "sublabel": "phase_span(\"commit\") — verify + release", "tag": "harbor_adapter.py", "width": 155 },
+
+    { "id": "provision", "lane": "tools", "col": 1, "type": "backend", "label": "Provision Sandbox", "sublabel": "SandboxPodEnvironment: pool | image", "tag": "decision", "width": 148 },
+    { "id": "pool_claim", "lane": "tools", "col": 2, "type": "backend", "label": "Pool Claim", "sublabel": "_start_pool(): claim warm pod", "width": 138, "yOffset": -90 },
+    { "id": "sandbox_ready", "lane": "tools", "col": 2, "type": "backend", "label": "Await Ready", "sublabel": "_await_runtime(): poll until runtime answers", "tag": "guards 502", "width": 175 },
+    { "id": "exec", "lane": "tools", "col": 4, "type": "messagebus", "label": "Sandbox Exec", "sublabel": "exec(): bash -c via router /execute", "tag": "phase=act", "width": 148 },
+    { "id": "teardown", "lane": "tools", "col": 5, "type": "backend", "label": "Teardown", "sublabel": "_delete_owned_sandbox(): deletes Sandbox CR, idempotent", "tag": "phase=commit", "width": 210 },
+
+    { "id": "sandbox_cr", "lane": "k8s", "col": 1, "type": "cloud", "label": "Sandbox CR / WarmPool", "sublabel": "custom object create (image) or WarmPool claim (pool)", "width": 270 },
+    { "id": "router_svc", "lane": "k8s", "col": 4, "type": "cloud", "label": "sandbox-router-svc", "sublabel": "Service + Secret, ns agent-sandbox-system", "width": 165 },
+
+    { "id": "run_context", "lane": "measurement", "col": 0, "type": "database", "label": "RunContext", "sublabel": "track_span wraps adapter.run_task", "width": 138 },
+    { "id": "l1_l3_probes", "lane": "measurement", "col": 4, "type": "database", "label": "L1 / L3 Probes", "sublabel": "observe_span / finalize_span per phase", "width": 150 },
+
+    { "id": "langfuse", "lane": "observability", "col": 3, "type": "external", "label": "Langfuse", "sublabel": "litellm callback: run_id + task_id metadata", "width": 170 },
+    { "id": "step_trace", "lane": "observability", "col": 4, "type": "database", "label": "StepTrace", "sublabel": "built from turn records", "width": 150 }
+  ],
+  "edges": [
+    { "id": "driver-admit", "from": "driver", "to": "admit", "variant": "emphasis", "role": "main" },
+    { "id": "admit-provision", "from": "admit", "to": "provision", "label": "provision sandbox", "variant": "emphasis", "role": "main" },
+    { "id": "provision-cr", "from": "provision", "to": "sandbox_cr", "label": "create Sandbox CR (image)", "variant": "emphasis", "role": "main" },
+    { "id": "provision-pool", "from": "provision", "to": "pool_claim", "label": "or: claim from pool", "variant": "dashed", "role": "branch" },
+    { "id": "pool-cr", "from": "pool_claim", "to": "sandbox_cr", "variant": "dashed", "role": "branch" },
+    { "id": "cr-ready", "from": "sandbox_cr", "to": "sandbox_ready", "label": "wait_for_sandbox_ready()", "variant": "emphasis", "role": "main" },
+    { "id": "admit-retrieve", "from": "admit", "to": "retrieve", "variant": "dashed", "role": "branch" },
+    { "id": "retrieve-reason", "from": "retrieve", "to": "reason", "variant": "dashed", "role": "branch" },
+    { "id": "ready-reason", "from": "sandbox_ready", "to": "reason", "label": "sandbox ready → begin turn loop", "variant": "emphasis", "role": "main" },
+    { "id": "reason-act", "from": "reason", "to": "act", "label": "tool_calls parsed", "variant": "emphasis", "role": "main" },
+    { "id": "act-exec", "from": "act", "to": "exec", "label": "_sync_env.exec(command)", "variant": "emphasis", "role": "main" },
+    { "id": "exec-router", "from": "exec", "to": "router_svc", "label": "POST /execute", "variant": "emphasis", "role": "main" },
+    { "id": "router-exec", "from": "router_svc", "to": "exec", "label": "stdout / stderr / exit", "variant": "default", "role": "return" },
+    { "id": "exec-act", "from": "exec", "to": "act", "label": "tool result", "variant": "default", "role": "return" },
+    { "id": "act-reason-loop", "from": "act", "to": "reason", "label": "next turn (turn_idx < max_turns)", "variant": "dashed", "role": "branch", "route": "up-channel" },
+    { "id": "act-commit", "from": "act", "to": "commit", "label": "turn loop ends", "variant": "emphasis", "role": "main" },
+    { "id": "commit-teardown", "from": "commit", "to": "teardown", "label": "verify + release", "variant": "emphasis", "role": "main" },
+
+    { "id": "driver-runctx", "from": "driver", "to": "run_context", "label": "opens RunContext", "variant": "dashed" },
+    { "id": "reason-probes", "from": "reason", "to": "l1_l3_probes", "label": "observe_span", "variant": "dashed" },
+    { "id": "act-probes", "from": "act", "to": "l1_l3_probes", "label": "finalize_span", "variant": "dashed" },
+
+    { "id": "reason-langfuse", "from": "reason", "to": "langfuse", "label": "litellm success callback", "variant": "dashed" },
+    { "id": "act-steptrace", "from": "act", "to": "step_trace", "label": "turn record", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Evidence checked",
+      "items": [
+        "Phases: src/agentsysperf/analyzers/phase_profiler.py PHASE_ORDER = admit, retrieve, reason, act, commit",
+        "Driver span rule: run_driver.py wraps adapter.run_task, not agent_invoker.invoke (protocols.py docstring)",
+        "Router: src/agentsysperf/benchmarks/environments/sandbox.py + cluster_config.py discover_router()",
+        "act 17.6s vs reason 16.0s inversion (AWS_EC2_METADATA_DISABLED unset) documented in preflight/system_check.py and terminus2_invoker.py"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Known gaps (not invented)",
+      "items": [
+        "Retrieve is defined in PHASE_ORDER but no track_span(phase=\"retrieve\") call site was found in this loop",
+        "Langfuse instruments only the litellm.completion() call — sandbox exec has no trace/OTel instrumentation",
+        "Terminus2/Harbor invoker (execution_locus=\"pod\") runs its own loop inside the container, dispatched by the external harbor package — not diagrammed here",
+        "The sandbox side has no manifests in-repo: the router, its Service and the warm pools belong to the agent-sandbox operator; the driver creates Sandbox CRs or claims from a pool through the SDK (its own Job is deploy/chart)"
+      ]
+    }
+  ]
+}

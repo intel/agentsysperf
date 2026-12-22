@@ -1,0 +1,156 @@
+{{- /*
+Copyright (C) 2025-2026 Intel Corporation
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- /*
+Non-root by default (values.yaml podSecurityContext). Under hostPath the directory is the
+operator's, so the pod runs as its owner, persistence.hostPathRunAs: by default the image's
+own user (10001:10001), so the directory has to be that user's. 0:0 is root, on request
+only, and root keeps its default capabilities, or it could not write files it does not own.
+*/}}
+{{- $psc := deepCopy (.Values.podSecurityContext | default dict) }}
+{{- $csc := deepCopy (.Values.securityContext | default dict) }}
+{{- if eq .Values.persistence.mode "hostPath" }}
+{{- $runAs := toString .Values.persistence.hostPathRunAs }}
+{{- if not (regexMatch "^[0-9]+:[0-9]+$" $runAs) }}
+{{- fail (printf "persistence.hostPathRunAs must be uid:gid, the owner of persistence.hostPath on the node (0:0 runs as root); got %q" $runAs) }}
+{{- end }}
+{{- $uid := atoi (first (splitList ":" $runAs)) }}
+{{- $gid := atoi (last (splitList ":" $runAs)) }}
+{{- $_ := set $psc "runAsUser" $uid }}
+{{- $_ := set $psc "runAsGroup" $gid }}
+{{- $_ := set $psc "runAsNonRoot" (ne $uid 0) }}
+{{- $_ := unset $psc "fsGroup" }}
+{{- if eq $uid 0 }}{{- $_ := unset $csc "capabilities" }}{{- end }}
+{{- end }}
+{{- /*
+Under hostPath a directory the pod's user cannot write (one the kubelet has just created
+as root, say) would otherwise fail later, inside the app, without saying why.
+*/}}
+{{- $guard := "" }}
+{{- if eq .Values.persistence.mode "hostPath" }}
+{{- $guard = `{ [ -w "$AGENTSYSPERF_HOME" ] || { echo "AgentSysPerf dashboard: persistence.hostPath on this node is not writable by uid $(id -u). Give the directory to that user (sudo chown -R $(id -u):$(id -g) <directory>), or set persistence.hostPathRunAs to its owner's uid:gid." >&2; exit 1; }; } && ` }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "asp-dashboard.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "asp-dashboard.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate   # one dashboard instance at a time (single Streamlit session)
+  selector:
+    matchLabels:
+      {{- include "asp-dashboard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "asp-dashboard.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- if .Values.serviceAccount.create }}
+      serviceAccountName: {{ include "asp-dashboard.fullname" . }}
+      {{- end }}
+      {{- with $psc }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeName }}
+      nodeName: {{ . }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: dashboard
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with $csc }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - containerPort: {{ .Values.service.port }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            - name: AGENTSYSPERF_HOME
+              value: /data
+            # The PostgreSQL result store, when configured; unset, the dashboard reads
+            # $AGENTSYSPERF_HOME/results.db.
+            {{- if .Values.postgresql.urlSecret.secretName }}
+            - name: AGENTSYSPERF_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgresql.urlSecret.secretName }}
+                  key: {{ .Values.postgresql.urlSecret.secretKey }}
+            {{- else if .Values.postgresql.url }}
+            - name: AGENTSYSPERF_STORE_URL
+              value: {{ .Values.postgresql.url | quote }}
+            {{- end }}
+            {{- if .Values.launch.jobs.enabled }}
+            # The Launch page's cluster demos (src/agentsysperf/launch/k8s_jobs.py).
+            - name: AGENTSYSPERF_LAUNCH_JOBS
+              value: "on"
+            - name: AGENTSYSPERF_LAUNCH_NAMESPACE
+              value: {{ .Values.launch.jobs.namespace | quote }}
+            - name: AGENTSYSPERF_LAUNCH_LIVE_MODEL
+              value: {{ .Values.launch.jobs.liveModel | quote }}
+            - name: AGENTSYSPERF_LAUNCH_REPLAY_FIXTURE
+              value: {{ .Values.launch.jobs.replayFixture | quote }}
+            {{- end }}
+            {{- if not .Values.launchEnabled }}
+            # Refused whatever the sentinel on the (possibly shared) volume says.
+            - name: AGENTSYSPERF_LAUNCH
+              value: "off"
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          command: ["bash", "-lc"]
+          # Ensure the store dir, optionally enable the launch page, then serve Streamlit.
+          args:
+            - {{ printf "mkdir -p \"$AGENTSYSPERF_HOME\" && %s%sexec streamlit run multinode_demo.py --server.port %d --server.address 0.0.0.0 %s--theme.base %s --server.headless true --browser.gatherUsageStats false --logger.hideWelcomeMessage true --client.showErrorDetails type" $guard (ternary "touch \"$AGENTSYSPERF_HOME/launch_enabled\" && " "" .Values.launchEnabled) (int .Values.service.port) (empty .Values.baseUrlPath | ternary "" (printf "--server.baseUrlPath %s " .Values.baseUrlPath)) (.Values.theme | default "dark") | quote }}
+          volumeMounts:
+            - name: store
+              mountPath: /data
+            # HOME (Streamlit's and helm's own files), writable whatever uid the pod runs as.
+            - name: home
+              mountPath: /work/home
+          readinessProbe:
+            httpGet:
+              path: {{ if .Values.baseUrlPath }}/{{ .Values.baseUrlPath }}{{ end }}/_stcore/health
+              port: {{ .Values.service.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: home
+          emptyDir: {}
+        - name: store
+          {{- if eq .Values.persistence.mode "hostPath" }}
+          hostPath:
+            path: {{ .Values.persistence.hostPath }}
+            type: DirectoryOrCreate
+          {{- else if eq .Values.persistence.mode "ephemeral" }}
+          emptyDir: {}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ include "asp-dashboard.claimName" . }}
+          {{- end }}

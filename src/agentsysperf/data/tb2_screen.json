@@ -1,0 +1,1090 @@
+{
+ "dataset": "terminal-bench/terminal-bench-2",
+ "method": "scripts/screen_task_images.sh on one sandbox node: is python3, and then pip, present in the task's image? Only OK is runnable in image-mode sandboxes. NOPY: no python3. NOPIP: python3 without pip. FAIL(Pending): the probe pod never started, because the image was not pulled.",
+ "tasks": [
+  {
+   "task": "adaptive-rejection-sampler",
+   "screen": "NOPY",
+   "keywords": [
+    "applied-statistics",
+    "adaptive-rejection-sampling",
+    "Bayesian-inference",
+    "simulation",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "bn-fit-modify",
+   "screen": "OK",
+   "keywords": [
+    "bayesian-network",
+    "stats",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "break-filter-js-from-html",
+   "screen": "OK",
+   "keywords": [
+    "security"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "build-cython-ext",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "dependency",
+    "compilation",
+    "debugging"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "build-pmars",
+   "screen": "NOPIP",
+   "keywords": [
+    "build-tools",
+    "compilation",
+    "debian",
+    "gaming",
+    "pmars",
+    "corewars",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "build-pov-ray",
+   "screen": "NOPY",
+   "keywords": [
+    "build-tools",
+    "compilation",
+    "graphics",
+    "ray-tracing",
+    "legacy-software",
+    "research",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 12000.0
+  },
+  {
+   "task": "caffe-cifar-10",
+   "screen": "NOPY",
+   "keywords": [
+    "cnn",
+    "caffe",
+    "machine-learning"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "cancel-async-tasks",
+   "screen": "OK",
+   "keywords": [
+    "async",
+    "concurrency",
+    "python",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "chess-best-move",
+   "screen": "OK",
+   "keywords": [
+    "games"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "circuit-fibsqrt",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "cobol-modernization",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "code-from-image",
+   "screen": "OK",
+   "keywords": [
+    "ocr",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "compile-compcert",
+   "screen": "NOPY",
+   "keywords": [
+    "compilation",
+    "compilers",
+    "system-administration"
+   ],
+   "cpus": 2,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 2400.0
+  },
+  {
+   "task": "configure-git-webserver",
+   "screen": "NOPY",
+   "keywords": [
+    "system",
+    "version-control",
+    "web",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "constraints-scheduling",
+   "screen": "OK",
+   "keywords": [
+    "calendar",
+    "scheduling",
+    "constraint-satisfaction",
+    "ics-parsing",
+    "temporal-reasoning",
+    "personal-assistant"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "count-dataset-tokens",
+   "screen": "OK",
+   "keywords": [
+    "machine-learning",
+    "data",
+    "datasets",
+    "tokenization",
+    "huggingface",
+    "model-training"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "crack-7z-hash",
+   "screen": "NOPY",
+   "keywords": [
+    "decrypt",
+    "security",
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "custom-memory-heap-crash",
+   "screen": "OK",
+   "keywords": [
+    "cpp",
+    "memory-management",
+    "debugging"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "db-wal-recovery",
+   "screen": "OK",
+   "keywords": [
+    "database",
+    "encryption",
+    "recovery",
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "distribution-search",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "statistics",
+    "machine-learning"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "dna-assembly",
+   "screen": "NOPY",
+   "keywords": [
+    "biology",
+    "cloning",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "dna-insert",
+   "screen": "NOPY",
+   "keywords": [
+    "biology",
+    "cloning",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "extract-elf",
+   "screen": "NOPIP",
+   "keywords": [
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "extract-moves-from-video",
+   "screen": "NOPY",
+   "keywords": [
+    "file-operations",
+    "web",
+    "video-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "feal-differential-cryptanalysis",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering",
+    "mathematics"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "feal-linear-cryptanalysis",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering",
+    "mathematics"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "filter-js-from-html",
+   "screen": "OK",
+   "keywords": [
+    "security"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "financial-document-processor",
+   "screen": "NOPY",
+   "keywords": [
+    "ocr",
+    "image-processing",
+    "financial",
+    "file-operations",
+    "data-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "fix-code-vulnerability",
+   "screen": "OK",
+   "keywords": [
+    "security",
+    "code-vulnerability",
+    "common-weakness-enumeration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "fix-git",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "version-control",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "fix-ocaml-gc",
+   "screen": "NOPY",
+   "keywords": [
+    "troubleshooting",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "gcode-to-text",
+   "screen": "OK",
+   "keywords": [
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "git-leak-recovery",
+   "screen": "NOPY",
+   "keywords": [
+    "git",
+    "security",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "git-multibranch",
+   "screen": "OK",
+   "keywords": [
+    "system",
+    "version-control",
+    "web",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "gpt2-codegolf",
+   "screen": "NOPY",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "headless-terminal",
+   "screen": "OK",
+   "keywords": [
+    "bash",
+    "terminal",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "hf-model-inference",
+   "screen": "OK",
+   "keywords": [
+    "api",
+    "coding",
+    "data-processing",
+    "data-science"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "install-windows-3-11",
+   "screen": "FAIL(Pending)",
+   "keywords": [
+    "virtualization",
+    "qemu",
+    "windows-3.11",
+    "vnc",
+    "sys-admin",
+    "retro-computing",
+    "system-administration"
+   ],
+   "cpus": 2,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "kv-store-grpc",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "file-operations",
+    "system",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "large-scale-text-editing",
+   "screen": "OK",
+   "keywords": [
+    "text-editing",
+    "large-scale-text-manipulation",
+    "vim",
+    "vim-macros",
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1200.0
+  },
+  {
+   "task": "largest-eigenval",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "optimization",
+    "constraint",
+    "numerical-approximation",
+    "mathematics"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "llm-inference-batching-scheduler",
+   "screen": "OK",
+   "keywords": [
+    "batching",
+    "inference",
+    "performance-optimization",
+    "scheduling",
+    "machine-learning"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "log-summary-date-ranges",
+   "screen": "OK",
+   "keywords": [
+    "log-analysis",
+    "report-generation",
+    "data-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "mailman",
+   "screen": "NOPIP",
+   "keywords": [
+    "email-server",
+    "mailing-list",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "make-doom-for-mips",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "make-mips-interpreter",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "mcmc-sampling-stan",
+   "screen": "OK",
+   "keywords": [
+    "R",
+    "stan",
+    "bayesian-statistics",
+    "mcmc",
+    "data-science"
+   ],
+   "cpus": 4,
+   "memory_mb": 8192,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "merge-diff-arc-agi-task",
+   "screen": "NOPY",
+   "keywords": [
+    "git",
+    "coding",
+    "debugging"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "model-extraction-relu-logits",
+   "screen": "OK",
+   "keywords": [
+    "security",
+    "mathematics"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "modernize-scientific-stack",
+   "screen": "OK",
+   "keywords": [
+    "python-migration",
+    "scientific-computing",
+    "legacy-modernization",
+    "climate-science",
+    "data-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 600.0
+  },
+  {
+   "task": "mteb-leaderboard",
+   "screen": "OK",
+   "keywords": [
+    "retrieval",
+    "mteb",
+    "data-science"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "mteb-retrieve",
+   "screen": "OK",
+   "keywords": [
+    "data-processing",
+    "data-science",
+    "mteb"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "multi-source-data-merger",
+   "screen": "OK",
+   "keywords": [
+    "data-processing",
+    "etl",
+    "schema-mapping",
+    "conflict-resolution",
+    "pandas",
+    "parquet"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "nginx-request-logging",
+   "screen": "OK",
+   "keywords": [
+    "web-server",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "openssl-selfsigned-cert",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "file-operations",
+    "security",
+    "system"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "overfull-hbox",
+   "screen": "NOPY",
+   "keywords": [
+    "latex",
+    "document-processing",
+    "combinatorial-optimization",
+    "debugging"
+   ],
+   "cpus": 2,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 750.0
+  },
+  {
+   "task": "password-recovery",
+   "screen": "NOPY",
+   "keywords": [
+    "system",
+    "file-operations",
+    "troubleshooting",
+    "security"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "path-tracing",
+   "screen": "NOPIP",
+   "keywords": [
+    "images",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "path-tracing-reverse",
+   "screen": "NOPY",
+   "keywords": [
+    "images",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "polyglot-c-py",
+   "screen": "NOPY",
+   "keywords": [
+    "coding",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "polyglot-rust-c",
+   "screen": "NOPY",
+   "keywords": [
+    "coding",
+    "no-verified-solution",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "portfolio-optimization",
+   "screen": "OK",
+   "keywords": [
+    "c-programming",
+    "python-extension",
+    "optimization"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "protein-assembly",
+   "screen": "OK",
+   "keywords": [
+    "biology",
+    "cloning",
+    "proteins",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "prove-plus-comm",
+   "screen": "NOPIP",
+   "keywords": [
+    "coding",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "pypi-server",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "system",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "pytorch-model-cli",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "C",
+    "pytorch",
+    "model-training"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "pytorch-model-recovery",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "pytorch",
+    "machine-learning",
+    "model-training"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "qemu-alpine-ssh",
+   "screen": "NOPIP",
+   "keywords": [
+    "sys-admin",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "qemu-startup",
+   "screen": "NOPIP",
+   "keywords": [
+    "sys-admin",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "query-optimize",
+   "screen": "NOPY",
+   "keywords": [
+    "query-optimization",
+    "sql-query",
+    "data-science"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "raman-fitting",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "fitting",
+    "analysis",
+    "physics",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "regex-chess",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "regex-log",
+   "screen": "NOPY",
+   "keywords": [
+    "regex",
+    "string-parsing",
+    "log-analysis",
+    "data-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "reshard-c4-data",
+   "screen": "OK",
+   "keywords": [
+    "coding",
+    "data-processing",
+    "file-operations",
+    "data-science"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "rstan-to-pystan",
+   "screen": "OK",
+   "keywords": [
+    "pystan",
+    "rstan",
+    "gaussian-process",
+    "data-science"
+   ],
+   "cpus": 4,
+   "memory_mb": 8192,
+   "agent_timeout_sec": 1800.0
+  },
+  {
+   "task": "sam-cell-seg",
+   "screen": "OK",
+   "keywords": [
+    "image-processing",
+    "machine-learning",
+    "histopathology",
+    "data-science"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 7200.0
+  },
+  {
+   "task": "sanitize-git-repo",
+   "screen": "OK",
+   "keywords": [
+    "security",
+    "system",
+    "version-control"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "schemelike-metacircular-eval",
+   "screen": "OK",
+   "keywords": [
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 2400.0
+  },
+  {
+   "task": "sparql-university",
+   "screen": "NOPY",
+   "keywords": [
+    "knowledge-graph",
+    "sparql-query",
+    "information-retrieval",
+    "data-querying"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "sqlite-db-truncate",
+   "screen": "OK",
+   "keywords": [
+    "file-operations",
+    "debugging"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "sqlite-with-gcov",
+   "screen": "NOPY",
+   "keywords": [
+    "software-installation",
+    "system",
+    "system-administration"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "torch-pipeline-parallelism",
+   "screen": "NOPY",
+   "keywords": [
+    "system",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "torch-tensor-parallelism",
+   "screen": "NOPY",
+   "keywords": [
+    "system",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "train-fasttext",
+   "screen": "OK",
+   "keywords": [
+    "data-processing",
+    "data-science",
+    "model-training"
+   ],
+   "cpus": 1,
+   "memory_mb": 4096,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "tune-mjcf",
+   "screen": "OK",
+   "keywords": [
+    "mujoco",
+    "physics",
+    "simulation",
+    "numerical-optimization",
+    "scientific-computing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "video-processing",
+   "screen": "OK",
+   "keywords": [
+    "video-processing"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "vulnerable-secret",
+   "screen": "OK",
+   "keywords": [
+    "security",
+    "file-operations"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  },
+  {
+   "task": "winning-avg-corewars",
+   "screen": "NOPIP",
+   "keywords": [
+    "pmars",
+    "corewars",
+    "gaming",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 3600.0
+  },
+  {
+   "task": "write-compressor",
+   "screen": "NOPY",
+   "keywords": [
+    "coding",
+    "software-engineering"
+   ],
+   "cpus": 1,
+   "memory_mb": 2048,
+   "agent_timeout_sec": 900.0
+  }
+ ]
+}

@@ -1,0 +1,130 @@
+{{- /*
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+*/ -}}
+
+{{- if .Values.postgresql.deploy }}
+{{/*
+Bundled single-pod PostgreSQL for the STANDALONE path (postgresql.deploy=true), so
+agentsysperf runs with no toolkit. Not an HA database: one replica, one PVC. For
+anything durable, use postgresql.deploy=false and point postgresql.url at a managed
+server (the toolkit's pgvector). The driver's own _ensure_schema creates the tables
+on first connect, so this only has to provide an empty `{{ .Values.postgresql.auth.database }}` database.
+*/}}
+{{- $pg := .Values.postgresql }}
+{{- $name := include "agentsysperf.postgresName" . }}
+{{/*
+The password: values.postgresql.auth.password when set; otherwise the one this release
+already has (lookup of its own Secret, so `helm upgrade` never rotates a live database's
+credential), and on first install a fresh random one. Never a fixed default.
+*/}}
+{{- $password := $pg.auth.password }}
+{{- if not $password }}
+{{-   $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{-   if and $existing $existing.data (hasKey $existing.data "POSTGRES_PASSWORD") }}
+{{-     $password = index $existing.data "POSTGRES_PASSWORD" | b64dec }}
+{{-   else }}
+{{-     $password = randAlphaNum 32 }}
+{{-   end }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  POSTGRES_USER: {{ $pg.auth.username | quote }}
+  POSTGRES_PASSWORD: {{ $password | quote }}
+  POSTGRES_DB: {{ $pg.auth.database | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "agentsysperf.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: postgresql
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  # Stable subset only — a StatefulSet selector is immutable, so it must not carry
+  # the chart/version labels that change on `helm upgrade`.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "agentsysperf.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: postgresql
+  template:
+    metadata:
+      labels:
+        {{- include "agentsysperf.labels" . | nindent 8 }}
+        app.kubernetes.io/component: postgresql
+    spec:
+      containers:
+        - name: postgresql
+          image: {{ $pg.image }}
+          envFrom:
+            - secretRef:
+                name: {{ $name }}
+          env:
+            # Init into a subdir: the postgres image refuses to initialize a data
+            # directory whose root already contains lost+found (as a fresh PVC does).
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ $pg.auth.username | quote }}, "-d", {{ $pg.auth.database | quote }}]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ $pg.auth.username | quote }}, "-d", {{ $pg.auth.database | quote }}]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          {{- with $pg.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $pg.storage.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $pg.storage.size }}
+{{- end }}

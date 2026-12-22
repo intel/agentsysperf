@@ -1,0 +1,88 @@
+{{- /*
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+*/ -}}
+
+{{- /*
+The task pods' egress (values.yaml `sandboxEgress`). They run agent-written code, so this
+lists what they may reach, and nothing else: the proxy by address, named resolvers, public
+addresses. Never the cluster's resolver, which answers every internal Service name. On the
+Agent Toolkit its eat-sandbox-pool-egress allows public addresses already, and this adds
+the proxy; elsewhere `publicInternet` gives the same containment. NetworkPolicies are
+additive: a pod any egress policy selects may reach only what the policies list.
+
+Selected: managed-by=agentsysperf AND sandbox-name-hash, which only Sandbox pods carry, so
+the driver Job (also managed-by=agentsysperf) stays unselected and keeps its egress.
+*/}}
+{{- $eg := .Values.sandboxEgress }}
+{{- /* `helm upgrade --reuse-values` carries rc3's default along; it opened nothing it
+does not still open, so only a value someone chose is refused. */}}
+{{- if and (hasKey $eg "dnsCidrs") (ne (toJson $eg.dnsCidrs) (toJson (list "169.254.25.10/32"))) }}
+{{- fail "sandboxEgress.dnsCidrs is gone: task pods no longer reach the cluster's resolver, which answers every internal Service name. Behind a proxy, set proxyCidrs/proxyPorts (the proxy needs no DNS in the pod); with direct internet, name public resolvers in the contract's AGENTSYSPERF_SANDBOX_NAMESERVERS. docs/TOOLKIT_ONBOARDING.md section 2a." }}
+{{- end }}
+{{- if $eg.enabled }}
+{{- if ne .Release.Namespace "agent-sandbox-system" }}
+{{- fail (printf "sandboxEgress.enabled: install into agent-sandbox-system, not %s — the policy selects the task pods, and they run there." .Release.Namespace) }}
+{{- end }}
+{{- if ne (empty $eg.proxyCidrs) (empty $eg.proxyPorts) }}
+{{- fail "sandboxEgress: set proxyCidrs and proxyPorts together. CIDRs without ports would open every port on them to the task pods; ports without CIDRs open nothing." }}
+{{- end }}
+{{- if not (or $eg.publicInternet $eg.nameserverCidrs $eg.proxyCidrs) }}
+{{- fail "sandboxEgress.enabled with nothing to allow closes the task pods' egress entirely: their runtime cannot pip-install and never answers. Behind a proxy, set proxyCidrs and proxyPorts; with direct internet, set publicInternet and name public resolvers in the contract's AGENTSYSPERF_SANDBOX_NAMESERVERS (nameserverCidrs alone opens only port 53 on them, enough only where another policy, such as the Agent Toolkit's, already allows public addresses)." }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentsysperf.fullname" . }}-sandbox-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: agentsysperf
+    matchExpressions:
+      - {key: agents.x-k8s.io/sandbox-name-hash, operator: Exists}
+  # Egress only: listing Ingress would isolate the pods' ingress too, and on a cluster
+  # with no other policy for them that closes the router out.
+  policyTypes: [Egress]
+  egress:
+    {{- if $eg.proxyCidrs }}
+    # The proxy the task pods are handed, by address, on its port(s) only. It resolves
+    # the names they ask for, so they need no resolver of their own.
+    - to:
+        {{- range $eg.proxyCidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        {{- range $eg.proxyPorts }}
+        - {port: {{ int . }}, protocol: TCP}
+        {{- end }}
+    {{- end }}
+    {{- if $eg.nameserverCidrs }}
+    # Named resolvers (the contract's AGENTSYSPERF_SANDBOX_NAMESERVERS), on port 53.
+    - to:
+        {{- range $eg.nameserverCidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- end }}
+    {{- if $eg.publicInternet }}
+    # Public addresses only, as the Agent Toolkit's own sandbox policy allows: nothing
+    # private, link-local (cloud metadata included) or carrier-grade NAT.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10"]
+    {{- end }}
+{{- end }}

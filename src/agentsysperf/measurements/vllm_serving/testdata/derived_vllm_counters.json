@@ -1,0 +1,30 @@
+{
+ "vllm_gpu_synthetic": {
+  "requests": 1200.0,
+  "prompt_tokens": 9600000.0,
+  "cached_tokens": 8604000.0,
+  "hit_share": 0.89625,
+  "mean_prompt": 8000.0,
+  "mean_uncached": 830.0,
+  "mean_gen": 150.0,
+  "ttft_mean_s": 0.121644,
+  "itl_mean_s": 0.0121644,
+  "prefill_mean_s": 0.09123300000000001,
+  "queue_mean_s": 0.020274,
+  "computed_prompt_tok_per_prefill_s": 9097.585303563403
+ },
+ "vllm_cpu_a_synthetic": {
+  "requests": 48.0,
+  "prompt_tokens": 72000.0,
+  "cached_tokens": 61200.0,
+  "hit_share": 0.85,
+  "mean_prompt": 1500.0,
+  "mean_uncached": 225.0,
+  "mean_gen": 60.0,
+  "ttft_mean_s": 1.11507,
+  "itl_mean_s": 0.354795,
+  "prefill_mean_s": 1.0137,
+  "queue_mean_s": 0.30411,
+  "computed_prompt_tok_per_prefill_s": 221.9591595146493
+ }
+}

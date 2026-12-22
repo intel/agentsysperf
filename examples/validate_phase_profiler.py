@@ -15,7 +15,7 @@ Exercises the full pipeline:
   PhaseProfiler.analyze(records) → AnalysisResult
 
 Usage:
-    poetry run python examples/validate_phase_profiler.py
+    python examples/validate_phase_profiler.py
 """
 
 from __future__ import annotations
@@ -24,11 +24,11 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from src.analyzers.phase_profiler import PhaseProfiler
-from src.measurements.l1_subspan.probe import L1SubSpanMeasurement
-from src.runner import RunContext, track_span
+from agentsysperf.analyzers.phase_profiler import PhaseProfiler
+from agentsysperf.measurements.l1_subspan.probe import L1SubSpanMeasurement
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

@@ -170,6 +170,10 @@ class ExperimentMatrix:
     )
     cores_per_agent: int = DEFAULT_CORES_PER_AGENT
     turns: int = DEFAULT_TURNS
+    # Propagated to every ExperimentConfig. Without it the matrix could only ever
+    # reach 1 agent per dedicated core, so no density in the sweep contended for
+    # anything and the contention-inflection analysis had nothing to find.
+    oversubscribe: bool = False
 
     def configs(self) -> List[ExperimentConfig]:
         """Generate all experiment configurations."""
@@ -183,6 +187,7 @@ class ExperimentMatrix:
                         phase_mix=mix,
                         cores_per_agent=self.cores_per_agent,
                         turns=self.turns,
+                        oversubscribe=self.oversubscribe,
                     ))
         return result
 
@@ -199,4 +204,5 @@ class ExperimentMatrix:
             phase_mixes=phase_mixes or self.phase_mixes,
             cores_per_agent=self.cores_per_agent,
             turns=self.turns,
+            oversubscribe=self.oversubscribe,
         )

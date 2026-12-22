@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentsysperf"
-version = "1.0.1"
+version = "2.0.0"
 description = "Pluggable benchmark suite for end-to-end agentic AI stacks"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -41,64 +41,105 @@ dependencies = [
     # accelerate removed: imported nowhere in the repo; it only forced torch in.
     # rich<15: pyiceberg (pulled transitively via harbor) requires rich<15.0.0.
     "rich>=14.0.0,<15.0.0",
-    # packaging>=25: required by harbor 0.8.0.
+    # packaging>=25: required by harbor 0.21.
     "packaging>=25.0",
-    "typer>=0.25.0",
-    # >=1.73.0: first release shipping the "langfuse_otel" callback the trace
-    # extra registers (src/trace/langfuse_setup.py). Older litellm only
-    # has the v2 "langfuse" callback, which would silently no-op with langfuse 3.
-    "litellm>=1.73.0",
-    "harbor>=0.8.0",
+    # typer<0.29: 0.29.0 vendors click (typer._click), and its parameters no longer carry
+    # `.type`, so scripts/gen_cli_docs.py renders every type as `value` and the CLI-docs
+    # gate fails. Lift the cap once that script reads the new parameter API.
+    "typer>=0.25.0,<0.29",
+    # litellm is held to the 1.103 line. <1.104: every release from 1.104.0 on
+    # declares filelock<4.0, and filelock below 4.2.1 has 13 advisories (see the
+    # requirements.txt header). litellm imports filelock only in its proxy CLI,
+    # which agentsysperf never runs. The 1.106 problem is behind the same bound:
+    # from 1.106.0 on, every completion() that passes tools= imports litellm's MCP
+    # handler, which needs `mcp`, a package only litellm's proxy/mcp extras
+    # install, so the litellm agent's first native tool call raises
+    # ModuleNotFoundError. agent_loops/test_litellm_unmocked.py makes that call for
+    # real against a local endpoint. The functional floor is 1.73.0, the first
+    # release shipping the "langfuse_otel" callback the trace extra registers
+    # (src/agentsysperf/trace/langfuse_setup.py); 1.103.10 is above it.
+    "litellm>=1.103.10,<1.104",
+    # harbor==0.21.0: exact pin, on purpose. We import harbor's *internal* module
+    # paths, not a public façade — harbor.verifier.verifier,
+    # harbor.models.task.verifier_mode, harbor.registry.client.factory,
+    # harbor.models.trial.{config,paths} — so even a patch bump can move a symbol
+    # and break a scored run at the commit phase, which is the worst place to find
+    # out. 0.21.0 is the only version this suite has ever been installed or run
+    # against; the old >=0.8.0 floor was a claim we never tested. An exact pin also
+    # keeps driver-image rebuilds reproducible. Bump it by *running* the scored
+    # SWE-bench path (test_harbor_verifier.py) against the new version, not by
+    # editing this line.
+    "harbor==0.21.0",
     "scikit-learn>=1.8.0",
     "pandas>=2.0.0",
     "python-pptx>=1.0.0",
     "matplotlib>=3.8.0",
     "seaborn>=0.13.0",
     "pyarrow>=14.0.0",
-    "streamlit>=1.40.0",
-    "plotly>=5.24.0",
 ]
 
 [project.optional-dependencies]
 # `pip install -e ".[dev]"` must be able to run the WHOLE suite, so anything a
-# test imports belongs here. plotly was previously only in [dashboard], which
-# made `pytest` fail at collection on a [dev] install:
-# dashboard/test_scaling_views.py imports plotly.graph_objects.
-dev = ["pytest>=7.4", "ruff>=0.5", "plotly>=5.24.0"]
+# test imports belongs here. streamlit and plotly are not core (they live in
+# [dashboard]), yet the dashboard tests import both: test_start_here.py and
+# test_launch_views.py drive pages with `streamlit.testing.v1.AppTest`, and
+# test_{scaling,streams,inference_split}_views.py import views that import
+# plotly.graph_objects. Without them here, `pytest` on a [dev] install fails at
+# collection.
+dev = ["pytest>=7.4", "ruff>=0.5", "plotly>=5.24.0", "streamlit>=1.40.0"]
 # Streamlit demo/live dashboards (demo_app.py, live_dashboard.py).
 dashboard = ["streamlit>=1.40.0", "plotly>=5.24.0"]
 # Local model inference: the six-phase agent's Reason phase and GPU/vLLM-served
 # benchmarking. NOT core, deliberately:
-#   - No module under src/ imports torch, transformers or accelerate
-#     (measured: 0 files each). The only torch use in the repo,
-#     examples/run_six_phase_sweep.py, already guards it with try/except.
+#   - No module under src/agentsysperf/ imports torch, transformers or accelerate
+#     (measured: 0 files each). Outside the package, examples/run_six_phase_sweep.py
+#     already guards its torch import with try/except, and the standalone
+#     harness/scripts/slm_interleave_bench.py is the one script that needs this extra.
 #   - `pip show torch` reports "Required-by: accelerate, agentsysperf" — nothing
 #     transitive needs it, not litellm and not harbor. It was installed solely
 #     because it was declared here.
-#   - It costs 4.5 GB of a 5.8 GB venv (torch 1.1G + nvidia 2.7G + triton 691M),
+#   - The default torch wheel is the CUDA build: 5.2 GB of a 6.4 GB venv as
+#     measured with torch 2.14.1+cu130 (torch 1.2G + nvidia 3.2G + triton 897M),
 #     and on a box with no GPU that CUDA runtime is not merely wasted: it can
 #     change threading defaults and BLAS selection on a suite whose entire
-#     output is CPU performance numbers.
-# Measured: with these out, the full suite still passes 408/408 in a 975 MB venv.
+#     output is CPU performance numbers. The README gives the CPU-wheel install.
+# Measured when this extra was split out for 2.0: a [dev]-only venv is 917 MB and
+# collects the whole suite with no torch present, and with every other extra
+# installed the suite result is identical to the torch build (1501 passed,
+# 7 skipped, the same test ids).
 # Install deliberately when doing GPU / vLLM work: pip install -e ".[inference]"
 inference = ["torch>=2.12.0", "transformers>=5.9.0"]
-# Langfuse step-trace export (src/trace/langfuse_setup.py).
+# Langfuse step-trace export (src/agentsysperf/trace/langfuse_setup.py).
 # v3 SDK: langfuse 2.x hard-caps packaging<25 / httpx<0.26, which conflict with
 # core deps (harbor needs packaging>=25, httpx>=0.28) — so 2.x is unsatisfiable.
 # LiteLLM's "langfuse_otel" callback (used in langfuse_setup) targets the v3 SDK.
 trace = ["langfuse>=3,<4"]
-# Read-side analytical accelerator (src/storage/duckdb_analytics.py).
+# Read-side analytical accelerator (src/agentsysperf/storage/duckdb_analytics.py).
 # DuckDB ATTACHes the SQLite store (zero copy) for wide cross-run aggregation;
 # measured to beat row-store SQLite above ~10-15k rows. pyarrow is already a
 # core dep (Parquet export). Optional — core + dashboards never import it.
 analytics = ["duckdb>=1.0"]
+# In-cluster sandbox path (src/agentsysperf/benchmarks/environments/sandbox.py): the
+# driver talks to the agent-sandbox router (aiohttp) and the k8s API. Imported
+# lazily, so core stays importable without them; sandbox.py:635 tells users to
+# install this extra. Versions mirror deploy/driver/requirements-driver.txt.
+# k8s-agent-sandbox is pinned exactly: the code targets the 0.5.0 SDK against the
+# v0.5.0 controller the toolkit installs, and 1.x's DNS regression made
+# runtime_ready ~6x slower on one measured cluster. Bump it together with the controller.
+sandbox = ["aiohttp>=3.14.0", "kubernetes>=36.0.0", "k8s-agent-sandbox==0.5.0"]
+# PostgreSQL result-store backend (src/agentsysperf/storage/postgres_store.py),
+# selected by a postgresql:// DSN; SQLite is the default and needs nothing. An
+# extra, not core: psycopg and psycopg-binary are LGPL-3.0-only, and the binary
+# wheel bundles libpq, OpenSSL and Kerberos. Imported lazily, and a postgresql://
+# DSN without it raises StoreError naming this install.
+postgres = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
-agentsysperf = "src.cli:main"
+agentsysperf = "agentsysperf.cli:main"
 
 [tool.pytest.ini_options]
-# Tests are co-located with the code they cover (src/**/test_*.py).
-testpaths = ["src"]
+# Tests are co-located with the code they cover (src/agentsysperf/**/test_*.py).
+testpaths = ["src/agentsysperf"]
 python_files = ["test_*.py"]
 addopts = "-q"
 markers = [
@@ -111,14 +152,15 @@ markers = [
 ]
 
 [tool.bandit]
-# Run with:  bandit -c pyproject.toml -r . -ll     (needs `bandit[toml]`)
+# Run with:  bandit -c pyproject.toml -r src scripts examples experiments deploy *.py -ll
+# (needs `bandit[toml]`)
 #
 # Tests are excluded, not annotated. `assert` IS the test protocol (pytest
-# rewrites it), so B101 fires once per assertion — 1050 of the 1073 low
-# findings on this tree came from src/**/test_*.py alone. A gate that reports
+# rewrites it), so B101 fires once per assertion — nearly every low finding on
+# this tree comes from src/agentsysperf/**/test_*.py alone. A gate that reports
 # a thousand non-issues is a gate nobody reads. Same reasoning for B102 in
-# src/dashboard/test_no_silent_zeros.py, which execs a slice of demo_app.py
-# on purpose (importing it would boot Streamlit).
+# src/agentsysperf/dashboard/test_no_silent_zeros.py, which execs a slice of the
+# dashboards on purpose (importing them would boot Streamlit).
 exclude_dirs = [
     "*/test_*.py",
     "*/tests/*",
@@ -130,7 +172,7 @@ exclude_dirs = [
 # benchmarking harness IS, and suppressing them here is what keeps the
 # remaining findings worth reading. Each is a deliberate decision, not a TODO:
 #
-#   B404  `import subprocess`. We drive perf, emon, docker, taskset and harbor.
+#   B404  `import subprocess`. We drive perf, docker, taskset, ssh and harbor.
 #   B603  subprocess called WITHOUT shell=True — i.e. the pattern B602 asks for.
 #         Firing on the fix is noise; the injection risk lives in B602.
 #   B607  partial executable path ("perf", "docker"). Deliberate: perf and
@@ -147,15 +189,18 @@ exclude_dirs = [
 skips = ["B404", "B603", "B607", "B311"]
 
 [tool.ruff.lint]
-# Bug-class rules ONLY, deliberately. `ruff check` with default rules finds
-# 1251 issues on this tree, of which 959 are UP006/UP045/UP035 — pep585/604
-# annotation modernization (`List[X]` -> `list[X]`). Those are style: the code
-# is correct either way. Turning them on would make CI red on arrival, and a
-# gate that is red on arrival teaches everyone to ignore red.
+# Bug-class rules ONLY, deliberately. `ruff check` with its default rules finds
+# 272 issues on this tree (97 of them F401), and the UP006/UP045/UP035 rules —
+# pep585/604 annotation modernization (`List[X]` -> `list[X]`) — another 2626.
+# Those are style: the code is correct either way. Turning them on would make CI
+# red on arrival, and a gate that is red on arrival teaches everyone to ignore
+# red.
 #
 # Every rule below catches something that is WRONG AT RUNTIME. Measured
-# repo-wide, they find 2 findings + 1 F821 — so this gate is green as soon as
-# PR #31 lands, and it would have BLOCKED the merge that broke the CLI:
+# repo-wide when this gate came to the 2.0 tree, they found 2 F811 (a
+# re-imported `os` and a re-imported module alias), fixed in the same change, so
+# the gate starts green. On the 1.0 line it would have BLOCKED the merge that
+# broke the CLI:
 #
 #   E9    syntax errors. Caught adapter.py:245's duplicate `def` verbatim:
 #         "invalid-syntax: Expected an indented block after function definition"
@@ -167,16 +212,16 @@ skips = ["B404", "B603", "B607", "B311"]
 #         two `def _make_environment` back to back.
 #
 # F401 (unused import) is NOT here despite being the obvious next candidate:
-# measured 110 findings repo-wide, 101 of them in examples/, experiments/,
-# harness/ and scripts/. Every one is pre-existing dead code, none is a bug, and
-# including it would make this gate red on the day it lands. It is the first
-# entry in the ratchet below.
+# measured 97 findings repo-wide, 49 of them outside the package (examples/,
+# experiments/, harness/, scripts/, docs/). An unused import is dead code, not a
+# runtime bug, and including it would make this gate red on the day it lands.
+# It is the first entry in the ratchet below.
 #
 # THE RATCHET, so this does not stay minimal forever: add rule families one at
 # a time, each in its own mechanical PR (`ruff check --fix --select <RULE>`),
-# never mixed with a behavioural change. Suggested order: F401 (110, mostly
-# auto-fixable), I (import sort), UP (annotations, ~959 auto-fixable), then
-# B/BLE (likely bugs, needs judgement — 53 blind excepts).
+# never mixed with a behavioural change. Suggested order: F401 (97, 91
+# auto-fixable), I (import sort), UP (annotations, ~2400 auto-fixable), then
+# B/BLE (likely bugs, needs judgement — 186 blind excepts).
 select = ["E9", "F811", "F821"]
 
 # ─── Plugin entry-point groups ────────────────────────────────────
@@ -184,58 +229,116 @@ select = ["E9", "F811", "F821"]
 # entries below for its reference implementations.
 
 [project.entry-points."agentsysperf.benchmarks"]
-synthetic_cpu = "src.benchmarks.synthetic_cpu:SyntheticCpuAdapter"
-terminal_bench = "src.benchmarks.terminal_bench:TerminalBenchAdapter"
-openclaw = "src.benchmarks.openclaw:OpenClawAdapter"
-swe_bench = "src.benchmarks.swe_bench:SWEBenchAdapter"
-tau_bench = "src.benchmarks.tau_bench:TauBenchAdapter"
-vllm_inference = "src.benchmarks.vllm_inference:VLLMInferenceAdapter"
+synthetic_cpu = "agentsysperf.benchmarks.synthetic_cpu:SyntheticCpuAdapter"
+terminal_bench = "agentsysperf.benchmarks.terminal_bench:TerminalBenchAdapter"
+# The scored path (Harbor-packaged swebench-verified). The older mini-swe-agent
+# SWEBenchAdapter is deliberately not registered: it runs no test, so it can only
+# report UNSCORED, and a discoverable plugin that cannot score is a trap.
+swe_bench = "agentsysperf.benchmarks.swe_bench:SweBenchVerifiedAdapter"
+vllm_inference = "agentsysperf.benchmarks.vllm_inference:VLLMInferenceAdapter"
+# Same rule as SWEBenchAdapter above, applied to the other two UNSCORED
+# adapters. Both are importable and still record latency/telemetry; neither is
+# discoverable, because `agentsysperf list` offering a benchmark that cannot
+# produce a verdict is the trap that rule exists to prevent.
+#   openclaw  — grades the agent's prose with an in-tree keyword heuristic
+#               against no upstream dataset (placeholder reference URL).
+#   tau_bench — never reads tau2's per-task reward; its old fallback returned
+#               reward=0.5 for any reply that did not raise, which made a 100%
+#               pass rate the default outcome on any host without tau2.
+# openclaw = "agentsysperf.benchmarks.openclaw:OpenClawAdapter"
+# tau_bench = "agentsysperf.benchmarks.tau_bench:TauBenchAdapter"
 
 [project.entry-points."agentsysperf.measurements"]
-l1_subspan = "src.measurements.l1_subspan:L1SubSpanMeasurement"
-l1_system = "src.measurements.l1_system:L1SystemMeasurement"
-l3_perf = "src.measurements.l3_perf:L3PerfMeasurement"
-perfspect = "src.measurements.perfspect:PerfSpectMeasurement"
-# EMON (Intel SEP-based) ships in the separate, unreleased `agentsysperf-emon`
-# plugin, which re-declares this `emon` entry point when installed on an Intel
-# host. Kept out of vendor-neutral core.
+l1_subspan = "agentsysperf.measurements.l1_subspan:L1SubSpanMeasurement"
+l1_system = "agentsysperf.measurements.l1_system:L1SystemMeasurement"
+l3_perf = "agentsysperf.measurements.l3_perf:L3PerfMeasurement"
+l3_cgroup = "agentsysperf.measurements.l3_cgroup:CgroupPmuMeasurement"
+net = "agentsysperf.measurements.net:NetTelemetryMeasurement"
+cgroup_cpu = "agentsysperf.measurements.cgroup_cpu:CgroupCpuMeasurement"
+perfspect = "agentsysperf.measurements.perfspect:PerfSpectMeasurement"
+# EMON (Intel SEP-based) is not in this release and is kept out of vendor-neutral
+# core; a plugin that provides it registers this `emon` entry point when installed.
+
+# Host package power (turbostat PkgWatt). Not pmu_exclusive: it reads RAPL/MSR, so
+# it composes with whichever PMU layer owns the counters rather than competing.
+power = "agentsysperf.measurements.power:PowerMeasurement"
+# Server-side vLLM /metrics windows (+ optional DCGM), GET only. Inert with a
+# stated reason unless AGENTSYSPERF_VLLM_METRICS names an endpoint.
+vllm_serving = "agentsysperf.measurements.vllm_serving:VllmServingMeasurement"
+
+[project.entry-points."agentsysperf.agent_invokers"]
+# The agent is a recorded parameter (ADR 0001), so it has to be nameable — and
+# until now there was no entry-point group at all, meaning a third party had no
+# way to register one and `_build_invoker` was a hardcoded if/else.
+# These yield CLASSES, not instances: an invoker needs a model and a turn limit,
+# and silently picking a model is how a run comes to name the wrong one.
+litellm = "agentsysperf.agent_loops.litellm_invoker:LiteLLMAgentInvoker"
+noop = "agentsysperf.testing.noop_invoker:NoOpAgentInvoker"
+# Harbor's OWN agent, imported unmodified from the installed package and driven
+# through its published setup/run contract. This is what makes "we did not write
+# our own agent" a checkable claim rather than a promise. Driver-side: the loop runs
+# in this process so the five-phase breakdown survives.
+terminus-2 = "agentsysperf.agent_loops.terminus2_invoker:Terminus2AgentInvoker"
 
 [project.entry-points."agentsysperf.optimization_profiles"]
-base = "src.optimization_profiles:BaseProfile"
-amx_only = "src.optimization_profiles:AMXOnlyProfile"
-amx_onednn = "src.optimization_profiles:AMXoneDNNProfile"
-amx_numa_hugepages = "src.optimization_profiles:AMXNumaHugepagesProfile"
-full_xeon = "src.optimization_profiles:FullXeonProfile"
-openvino_xeon = "src.optimization_profiles:OpenVINOXeonProfile"
+base = "agentsysperf.optimization_profiles:BaseProfile"
+amx_only = "agentsysperf.optimization_profiles:AMXOnlyProfile"
+amx_onednn = "agentsysperf.optimization_profiles:AMXoneDNNProfile"
+amx_numa_hugepages = "agentsysperf.optimization_profiles:AMXNumaHugepagesProfile"
+full_xeon = "agentsysperf.optimization_profiles:FullXeonProfile"
+openvino_xeon = "agentsysperf.optimization_profiles:OpenVINOXeonProfile"
 
 [project.entry-points."agentsysperf.hardware_telemetry"]
-perf_stat = "src.measurements.l3_perf:PerfStatTelemetry"
+perf_stat = "agentsysperf.measurements.l3_perf:PerfStatTelemetry"
 
 [project.entry-points."agentsysperf.analyzers"]
-cpu_bound = "src.analyzers:CPUBoundAnalyzer"
-cache = "src.analyzers:CacheAnalyzer"
-memory_leak = "src.analyzers:MemoryLeakAnalyzer"
-breakdown = "src.analyzers.breakdown:BreakdownAnalyzer"
-memory_bandwidth = "src.analyzers:MemoryBandwidthAnalyzer"
-phase_profiler = "src.analyzers:PhaseProfiler"
-# EmonAnalyzer + EmonScalingAnalyzer (emon_edp) ship in the separate, unreleased
-# `agentsysperf-emon` plugin (re-declares `emon`/`emon_edp` when installed).
-scaling = "src.analyzers:ScalingAnalyzer"
+cpu_bound = "agentsysperf.analyzers:CPUBoundAnalyzer"
+cache = "agentsysperf.analyzers:CacheAnalyzer"
+memory_leak = "agentsysperf.analyzers:MemoryLeakAnalyzer"
+breakdown = "agentsysperf.analyzers.breakdown:BreakdownAnalyzer"
+memory_bandwidth = "agentsysperf.analyzers:MemoryBandwidthAnalyzer"
+network_latency = "agentsysperf.analyzers:NetworkLatencyAnalyzer"
+phase_profiler = "agentsysperf.analyzers:PhaseProfiler"
+# The EMON analyzers (`emon`, `emon_edp`) are not in this release; a plugin that
+# provides them registers those entry points when installed.
+scaling = "agentsysperf.analyzers:ScalingAnalyzer"
+# Sweep-scoped like `scaling`: its `analyze()` is a documented no-op and the work
+# happens in `analyze_sweep()`. Registered so it is discoverable — it is the only
+# analyzer that names *which* resource saturates rather than emitting one verdict
+# string, and unregistered it was reachable solely by importing it by path.
+task_signature = "agentsysperf.analyzers:TaskSignatureAnalyzer"
 
 [project.entry-points."agentsysperf.result_stores"]
-sqlite = "src.storage:SQLiteResultStore"
+sqlite = "agentsysperf.storage:SQLiteResultStore"
+postgres = "agentsysperf.storage:PostgresResultStore"
+
+[project.entry-points."agentsysperf.engines"]
+# Where a task's commands run AND the run-streams gates for it, as one object
+# (src/agentsysperf/engines). Core also resolves these three without metadata, so a
+# stale editable install still runs; a plugin that reuses a name cannot be selected.
+host = "agentsysperf.engines.builtin:HostEngine"
+docker = "agentsysperf.engines.builtin:DockerEngine"
+k8s-sandbox = "agentsysperf.engines.builtin:K8sSandboxEngine"
 
 [project.entry-points."agentsysperf.report_generators"]
-xeon_pptx = "src.reporting:XeonPowerPointGenerator"
-markdown = "src.reporting:MarkdownReportGenerator"
+xeon_pptx = "agentsysperf.reporting:XeonPowerPointGenerator"
+markdown = "agentsysperf.reporting:MarkdownReportGenerator"
 
+# src layout: the import package is src/agentsysperf, so a wheel ships exactly one
+# top-level directory (agentsysperf) and the repo root is never on sys.path as a
+# package. src/ itself has no __init__.py and must never get one.
 [tool.setuptools.packages.find]
-include = ["src*"]
+where = ["src"]
+include = ["agentsysperf*"]
 exclude = ["docs*", "harness*", "fixtures*"]
 
 [tool.setuptools.package-data]
-src = [
-    "data/clean_tasks_23.txt",
+# Globs, so a data file added under data/ cannot be missing from the wheel
+# (src/agentsysperf/test_package_data.py checks every file there is covered).
+agentsysperf = [
+    "data/*.txt",
+    "data/*.json",
     "storage/schema.sql",
+    "storage/schema_pg.sql",
     "storage/migrations/*.sql",
 ]

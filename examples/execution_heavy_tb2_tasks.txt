@@ -5,7 +5,7 @@
 # computation, data processing) rather than LLM-heavy tasks.
 #
 # Usage:
-#   poetry run python examples/run_terminal_bench_tb2.py --include $(cat examples/execution_heavy_tb2_tasks.txt | grep -v '^#' | head -10 | tr '\n' ',')
+#   python examples/run_terminal_bench_tb2.py --include $(cat examples/execution_heavy_tb2_tasks.txt | grep -v '^#' | head -10 | tr '\n' ',')
 
 # Computational / CPU-bound
 terminal-bench/circuit-fibsqrt         # Logic gate simulator, Fibonacci + sqrt computation

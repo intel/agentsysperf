@@ -1,0 +1,75 @@
+{{ .Chart.Name }} {{ .Chart.Version }} installed as "{{ .Release.Name }}" in namespace {{ .Release.Namespace }}.
+
+{{ if .Values.run.enabled -}}
+The run Job is {{ include "agentsysperf.jobName" . }}:
+
+  kubectl -n {{ .Release.Namespace }} get job {{ include "agentsysperf.jobName" . }}
+  kubectl -n {{ .Release.Namespace }} logs -f job/{{ include "agentsysperf.jobName" . }}
+
+{{- $data := dict }}
+{{- if .Values.toolkit.enabled }}
+{{- $data = .Values.toolkit.clusterEnvValues | default ((lookup "v1" "ConfigMap" .Release.Namespace .Values.toolkit.clusterEnv).data) | default dict }}
+{{- end }}
+{{- if .Values.streams.enabled }}
+{{- $place := include "agentsysperf.taskPlacement" (dict "streams" .Values.streams "cluster" $data) | fromJson }}
+
+run-streams ladder {{ .Values.streams.runIdPrefix | default (.Release.Name | replace "-" "_") }}: rungs {{ join "," .Values.streams.rungs }}, placement {{ $place.placement }}{{ with $place.nodes }} over {{ join "," . }}{{ else }} on the driver's node{{ end }}{{ with $place.source }} (from {{ . }}){{ end }}, pool {{ $place.pool | default "discovered by the backend" }}{{ if not .Values.streams.replay }}, live model {{ .Values.streams.model }}{{ end }}.
+Rung N's task runs are stored as <ladder>_n<N>_s<slot>_<task>[_r<k>] (no row is named after
+the rung); the Streams pages show the ladder as it fills.
+{{- else }}
+
+Command: {{ join " " (concat (ternary .Values.devRepoMount.command .Values.run.command .Values.devRepoMount.enabled) (include "agentsysperf.runArgs" (dict "run" .Values.run "cluster" $data) | fromJsonArray)) }}
+{{- end }}
+{{- if .Values.toolkit.enabled }}
+{{- $cm := lookup "v1" "ConfigMap" .Release.Namespace .Values.toolkit.clusterEnv }}
+
+Results go to the toolkit's result store (Secret {{ .Values.toolkit.storeSecret }}){{ with (($cm).data).AGENTSYSPERF_DASHBOARD_URL }}; see them at {{ . }}{{ end }}.
+Deleting this Job (helm uninstall {{ .Release.Name }}) also deletes any Sandbox it left behind.
+{{- end }}
+
+Each `helm upgrade` creates a NEW Job (a Job spec is immutable) and DELETES this one, with
+its pod and logs; an upgrade during a run stops that run. The run history is the result
+store (`agentsysperf db ls`), not `kubectl get jobs`. To launch another run without
+changing anything:
+
+  helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values
+{{- else -}}
+run.enabled=false, so no Job was created — RBAC and volumes only.
+{{- end }}
+
+{{ if .Values.devRepoMount.enabled -}}
+DEV MODE is on: running {{ .Values.devRepoMount.image }} against the host checkout at
+{{ .Values.devRepoMount.hostPath }}. That path must exist on {{ .Values.nodeName | default "the node this pod lands on" }}
+{{- if not .Values.nodeName }}, and `nodeName` is unset, so the pod may schedule somewhere without it{{ end }}.
+{{- end }}
+
+{{ if eq .Values.persistence.mode "pvc" -}}
+Results persist on PVC {{ include "agentsysperf.resultsClaim" . }}. It is annotated
+helm.sh/resource-policy: keep, so `helm uninstall` LEAVES IT — deliberately: on a
+reclaimPolicy-Delete class such as local-path, removing the PVC destroys measurement
+history and there is no snapshot. Delete it by hand only when you mean it.
+
+{{- if not (or .Values.toolkit.enabled .Values.postgresql.deploy .Values.postgresql.url .Values.postgresql.urlSecret.secretName) }}
+Rows written here are NOT visible to the dashboard, which reads $AGENTSYSPERF_HOME on
+the driver node. Use persistence.mode=hostPath if that is what you want.
+{{- end }}
+{{- else if eq .Values.persistence.mode "hostPath" -}}
+{{- if not (or .Values.toolkit.enabled .Values.postgresql.deploy .Values.postgresql.url .Values.postgresql.urlSecret.secretName) -}}
+Results are written straight into {{ .Values.persistence.hostPath.results }} on
+{{ .Values.nodeName | default "WHICHEVER NODE THIS POD LANDS ON" }}, which is the store
+`multinode_demo.py` and `agentsysperf analyze` already read — so the run appears in the
+dashboard with no import step.
+{{- else -}}
+A result store is set ({{ if .Values.toolkit.enabled }}Secret {{ .Values.toolkit.storeSecret }}{{ else }}postgresql.*{{ end }}), so the rows go there,
+NOT into {{ .Values.persistence.hostPath.results }}. That directory is still mounted at
+/work/results, where a replay fixture you put there is read from, but no run is written
+to it, so a dashboard that reads it sees none of these rows.
+{{- end }}
+{{ if not .Values.nodeName }}
+  WARNING: nodeName is unset. hostPath follows the pod, so this may mount a different
+  node's directory than the one you prepared. Set nodeName.
+{{- end }}
+{{- else if not (or .Values.toolkit.enabled .Values.postgresql.deploy .Values.postgresql.url .Values.postgresql.urlSecret.secretName) -}}
+persistence.mode=ephemeral: results land on an emptyDir and VANISH when the pod exits.
+Fine for a smoke run; use pvc (durable) or hostPath (dashboard-visible) to keep them.
+{{- end }}

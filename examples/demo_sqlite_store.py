@@ -23,8 +23,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from src.protocols import AnalysisResult
-from src.storage import SQLiteResultStore
+from agentsysperf.protocols import AnalysisResult
+from agentsysperf.storage import SQLiteResultStore
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

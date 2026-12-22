@@ -26,7 +26,7 @@ PERF_EVENTS="cycles,instructions,cache-references,cache-misses,branch-instructio
 # Task-scoped container lookup/teardown (never other users' containers).
 source "$REPO/harness/scripts/harbor_reap.sh"
 
-cd "$HARNESS"
+cd "$HARNESS" || exit 1
 
 run_pair() {
     local TASK_A=$1

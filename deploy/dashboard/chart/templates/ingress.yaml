@@ -1,0 +1,54 @@
+{{- /*
+Copyright (C) 2025-2026 Intel Corporation
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if .Values.ingress.enabled }}
+{{- /*
+The Ingress's basic-auth is the only login there is (the app has none), so an Ingress
+without it serves every stored result to whoever reaches the host. That has to be asked
+for by name, and is never given to a dashboard that can start work.
+*/}}
+{{- if not .Values.ingress.basicAuth.secretName }}
+{{- if not .Values.ingress.allowAnonymous }}
+{{- fail "the dashboard has no login of its own, and this Ingress would serve it without one. Set ingress.basicAuth.secretName to an htpasswd Secret (kubectl create secret generic <name> --from-file=auth=<htpasswd file>); or set ingress.enabled=false and reach it another way (a forwarded port, or a gateway that signs people in); or, on a closed lab network only, set ingress.allowAnonymous=true to serve it to anyone who can reach the host." }}
+{{- end }}
+{{- if or .Values.launchEnabled .Values.launch.jobs.enabled }}
+{{- fail "ingress.allowAnonymous serves the dashboard without a login, so it is refused with a launcher (launchEnabled or launch.jobs.enabled): anyone who reached the host could start work. Set ingress.basicAuth.secretName." }}
+{{- end }}
+{{- end }}
+# Sub-path routing at <host>/<baseUrlPath>. Streamlit's baseUrlPath matches the prefix,
+# so NO rewrite-target. Reach it at the trailing-slash URL: the bare path 404s. No tls:
+# block — on the shared host nginx already serves that host's cert (loaded by the gateway
+# ingress), so a sub-path needs no certificate of its own.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "asp-dashboard.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "asp-dashboard.labels" . | nindent 4 }}
+  {{- if or .Values.ingress.annotations .Values.ingress.basicAuth.secretName }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.ingress.basicAuth.secretName }}
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: {{ . }}
+    nginx.ingress.kubernetes.io/auth-realm: "AgentSysPerf"
+    {{- end }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ if .Values.baseUrlPath }}/{{ .Values.baseUrlPath }}{{ else }}/{{ end }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "asp-dashboard.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

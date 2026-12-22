@@ -48,12 +48,23 @@ Thumbs.db
 experiments/scaling/**/emon.dat
 
 # Local-only working files (not part of the release)
-docs/misc/
-harness/results/
-.claude/
-CLAUDE.md
-docs/prjmgmt/
 docs/local/
-docs/ppts/
-wss_orchestration_example/
+docs/*.xlsx
+
+# Harness run output (the harness scripts write here by default)
+harness/results/
+
+# Which cluster/nodes this checkout collects from — a property of the box, not
+# of the benchmark. The documented sample (config/cluster.example.yaml) IS
+# committed; the filled-in copy is not.
 config/cluster.yaml
+
+# Run output: one directory per run, named for its stamp, with large raw samples.
+# `agentsysperf sweep import runs/<stamp>/points` promotes a run into the store.
+runs/
+experiments/**/logs/
+
+# Diagram RENDERS — standalone HTML with inline SVG, ~800 KB each. They regenerate
+# from the spec sidecar beside them (.workflow.json / .architecture.json), which IS
+# tracked and is the real source.
+docs/diagrams/**/*.html

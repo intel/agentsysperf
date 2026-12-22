@@ -9,7 +9,7 @@
 """
 AgentSysPerf Live Dashboard
 =========================
-Run with: streamlit run live_dashboard.py --server.port 7861 --server.address 0.0.0.0
+Run with: streamlit run live_dashboard.py --server.port 7861 --server.address 0.0.0.0 --browser.gatherUsageStats false
 Live URL: http://<this-host>:7861
 
 This dashboard runs benchmarks on demand and updates charts in real-time.
@@ -19,8 +19,10 @@ Unlike the demo app (port 7860), this one executes actual workloads.
 import sys
 from pathlib import Path as _Path
 # Make the repo importable when running this script directly, without a
-# hardcoded absolute path (works for any checkout location).
+# hardcoded absolute path (works for any checkout location). The package is
+# src/agentsysperf (src layout); experiments/ stays at the root.
 sys.path.insert(0, str(_Path(__file__).resolve().parent))
+sys.path.insert(0, str(_Path(__file__).resolve().parent / "src"))
 
 import json
 import tempfile
@@ -33,15 +35,20 @@ from pathlib import Path
 # back to "/tmp", so this resolves to the same paths as the hardcoded
 # /tmp literals it replaced while no longer pinning output to a
 # world-writable directory on systems that configure TMPDIR elsewhere.
-# Defined with the imports because Streamlit runs this script top to
-# bottom and the module-level directory scans below read it.
 _TMP = tempfile.gettempdir()
+#: Shown on every confidence tile: the value belongs to the rule, not to the data.
+_RULE_CONFIDENCE_HELP = ("The value the analyzer's rule carries, the same for every input "
+                         "that matches it; not computed from the data or calibrated.")
 
 st.set_page_config(
     page_title="AgentSysPerf Live",
     page_icon="📊",
     layout="wide",
 )
+
+# Above every page: this UI is a reference implementation, with no login of its own.
+from agentsysperf.dashboard.notice import show_reference_notice
+show_reference_notice(st)
 
 # ─── State ───────────────────────────────────────────────────────────────
 
@@ -81,13 +88,29 @@ st.sidebar.markdown(f"**Data points**: {len(st.session_state.benchmark_results)}
 
 # ─── Run Benchmark ───────────────────────────────────────────────────────
 
+def _recorded(payload, key, ndigits):
+    """*key* from *payload*, rounded, or None where the layer did not record it: L3
+    derives IPC and the cache-miss rate only from counters that counted."""
+    value = payload.get(key)
+    return None if value is None else round(value, ndigits)
+
+
+def _mean_shown(values, fmt):
+    """The mean of the recorded *values*, formatted, and how many recorded one."""
+    got = [v for v in values if v is not None]
+    if not got:
+        return "not recorded"
+    shown = fmt.format(sum(got) / len(got))
+    return shown if len(got) == len(values) else f"{shown} ({len(got)} of {len(values)} tasks)"
+
+
 def run_benchmark(tasks, duration_s):
     """Run AgentSysPerf benchmark and return results."""
-    from src.benchmarks.synthetic_cpu import SyntheticCpuAdapter
-    from src.measurements.l1_subspan import L1SubSpanMeasurement
-    from src.measurements.l3_perf import L3PerfMeasurement
-    from src.protocols import TaskSpec
-    from src.runner import RunContext, track_span
+    from agentsysperf.benchmarks.synthetic_cpu import SyntheticCpuAdapter
+    from agentsysperf.measurements.l1_subspan import L1SubSpanMeasurement
+    from agentsysperf.measurements.l3_perf import L3PerfMeasurement
+    from agentsysperf.protocols import TaskSpec
+    from agentsysperf.runner import RunContext, track_span
 
     class _NoopInvoker:
         def invoke(self, instruction, **kwargs):
@@ -126,8 +149,8 @@ def run_benchmark(tasks, duration_s):
                     "cpu_time_s": round(l1.payload.get("cpu_time_s", 0), 2),
                     "cpu_pct": round(l1.payload.get("cpu_pct_mean", 0), 1),
                     "rss_mb": round(l1.payload.get("rss_kb_peak", 0) / 1024, 0),
-                    "ipc": round(l3.payload.get("ipc", 0), 2),
-                    "cache_miss_pct": round(l3.payload.get("cache_miss_pct", 0), 1),
+                    "ipc": _recorded(l3.payload, "ipc", 2),
+                    "cache_miss_pct": _recorded(l3.payload, "cache_miss_pct", 1),
                 })
 
     adapter.teardown()
@@ -168,11 +191,10 @@ col1, col2, col3, col4, col5 = st.columns(5)
 with col1:
     st.metric("Tasks", len(latest_results))
 with col2:
-    avg_ipc = sum(r["ipc"] for r in latest_results) / len(latest_results)
-    st.metric("Avg IPC", f"{avg_ipc:.2f}")
+    st.metric("Avg IPC", _mean_shown([r["ipc"] for r in latest_results], "{:.2f}"))
 with col3:
-    avg_cache = sum(r["cache_miss_pct"] for r in latest_results) / len(latest_results)
-    st.metric("Avg Cache Miss", f"{avg_cache:.1f}%")
+    st.metric("Avg Cache Miss",
+              _mean_shown([r["cache_miss_pct"] for r in latest_results], "{:.1f}%"))
 with col4:
     avg_cpu = sum(r["cpu_pct"] for r in latest_results) / len(latest_results)
     st.metric("Avg CPU%", f"{avg_cpu:.1f}%")
@@ -194,8 +216,9 @@ with col1:
         x=ipcs,
         y=tasks,
         orientation="h",
-        marker_color=["#d32f2f" if v < 2 else "#1976d2" if v < 4 else "#388e3c" for v in ipcs],
-        text=[f"{v:.2f}" for v in ipcs],
+        marker_color=["#9e9e9e" if v is None else "#d32f2f" if v < 2 else "#1976d2" if v < 4
+                      else "#388e3c" for v in ipcs],
+        text=["not recorded" if v is None else f"{v:.2f}" for v in ipcs],
         textposition="outside",
     ))
     fig_ipc.update_layout(
@@ -205,6 +228,9 @@ with col1:
         margin=dict(l=100, r=50),
     )
     st.plotly_chart(fig_ipc, use_container_width=True)
+    _missing = [t for t, v in zip(tasks, ipcs) if v is None]
+    if _missing:
+        st.caption("IPC not recorded: " + ", ".join(_missing))
 
 with col2:
     # Cache miss bar chart (latest run)
@@ -214,8 +240,9 @@ with col2:
         x=cache_miss,
         y=tasks,
         orientation="h",
-        marker_color=["#d32f2f" if v > 50 else "#ff9800" if v > 20 else "#388e3c" for v in cache_miss],
-        text=[f"{v:.1f}%" for v in cache_miss],
+        marker_color=["#9e9e9e" if v is None else "#d32f2f" if v > 50 else "#ff9800" if v > 20
+                      else "#388e3c" for v in cache_miss],
+        text=["not recorded" if v is None else f"{v:.1f}%" for v in cache_miss],
         textposition="outside",
     ))
     fig_cache.update_layout(
@@ -225,6 +252,9 @@ with col2:
         margin=dict(l=100, r=50),
     )
     st.plotly_chart(fig_cache, use_container_width=True)
+    _missing = [t for t, v in zip(tasks, cache_miss) if v is None]
+    if _missing:
+        st.caption("Cache miss rate not recorded: " + ", ".join(_missing))
 
 # ─── Trend Charts (across runs) ─────────────────────────────────────────
 
@@ -253,53 +283,13 @@ if st.session_state.run_count > 1:
     )
     st.plotly_chart(fig_trend, use_container_width=True)
 
-# ─── Analysis ────────────────────────────────────────────────────────────
-
-st.markdown("---")
-st.subheader("Bottleneck Analysis")
-
-from src.analyzers.memory_bandwidth import MemoryBandwidthAnalyzer
-from src.protocols import MeasurementRecord
-
-# Build records from latest results
-records = []
-for r in latest_results:
-    span_id = f"{r['run_id']}::{r['task']}"
-    records.append(MeasurementRecord(span_id=span_id, layer="l1", payload={
-        "duration_us": r["duration_ms"] * 1000,
-        "cpu_time_s": r["cpu_time_s"],
-        "cpu_pct_mean": r["cpu_pct"],
-        "rss_kb_peak": r["rss_mb"] * 1024,
-    }))
-    records.append(MeasurementRecord(span_id=span_id, layer="l3", payload={
-        "ipc": r["ipc"],
-        "cache_miss_pct": r["cache_miss_pct"],
-    }))
-
-analyzer = MemoryBandwidthAnalyzer()
-analysis_results = list(analyzer.analyze(records))
-
-for ar in analysis_results:
-    task = ar.span_id.split("::")[-1]
-    if ar.verdict == "no_memory_bottleneck":
-        st.success(f"**{task}**: No memory bottleneck (compute-efficient)")
-    else:
-        patterns = ar.evidence.get("patterns_matched", [])
-        solutions = ar.evidence.get("solutions", [])
-        with st.expander(f"⚠️ **{task}**: {ar.verdict} ({ar.confidence:.0%})", expanded=False):
-            for p in patterns:
-                st.markdown(f"- Pattern: `{p['pattern']}` ({p['confidence']:.0%})")
-            if solutions:
-                st.markdown("**Solutions:**")
-                for s in solutions[:3]:
-                    st.markdown(f"- {s['name']} [{s['category']}]: {s.get('impact', s.get('expected_impact', ''))}")
-
 # ─── Phase Analysis ──────────────────────────────────────────────────────
 
 st.markdown("---")
 st.subheader("Phase Analysis (Agentic Pipeline)")
 
-from src.analyzers.phase_profiler import PhaseProfiler
+from agentsysperf.analyzers.phase_profiler import PhaseProfiler
+from agentsysperf.protocols import MeasurementRecord
 
 # Load phase-tagged records from the most recent TB2 run
 _phase_records_dir = None
@@ -337,7 +327,7 @@ if _phase_records_dir is not None:
         with _pcol1:
             st.metric("Dominant Phase", _pr.verdict.replace("phase_profile_", "").title())
         with _pcol2:
-            st.metric("Confidence", f"{_pr.confidence:.0%}")
+            st.metric("Rule confidence", f"{_pr.confidence:.0%}", help=_RULE_CONFIDENCE_HELP)
         with _pcol3:
             st.metric("Phases Detected", len(_breakdown))
         with _pcol4:
@@ -480,7 +470,7 @@ if _phase_records_dir is not None:
 else:
     st.info(
         "No phase-tagged benchmark data available. Run:\n\n"
-        "```\npoetry run python examples/run_phase_profiler_tb2.py --dry-run\n```\n\n"
+        "```\npython examples/run_phase_profiler_tb2.py --dry-run\n```\n\n"
         "Then reload this page."
     )
 
@@ -562,23 +552,23 @@ st.markdown("---")
 st.subheader("Concurrency Sweep — agents/vCPU saturation knee")
 st.caption(
     "Normalizes density by vCPU and finds the saturation knee + bottleneck via "
-    "the ScalingAnalyzer (SQLite sweep_points). Distinct from the demo app's "
+    "the ScalingAnalyzer (sweep_points). Distinct from the demo app's "
     "**Parallel Agent Density Study** (absolute agent count × NUMA × phase mix)."
 )
 
-from src.storage.sqlite_store import SQLiteResultStore
-from src.dashboard.scaling_views import (
+from agentsysperf.home import store_dsn
+from agentsysperf.storage import open_store
+from agentsysperf.dashboard.scaling_views import (
     throughput_knee_figure,
     cpu_runqueue_figure,
     per_task_profile_figure,
     BOTTLENECK_STYLE,
 )
 
-# Find the most recent sweep. Sweeps now write to the canonical store
-# (ResultStore.open()); legacy per-dir /tmp DBs are a fallback. ALWAYS open
-# read_only — a viewer must never run migrations or hold the WAL write lock
-# (which would crash/contend with a live sweep). query_sweeps() is ordered
-# newest-first.
+# Find the most recent sweep. Sweeps write to the canonical store
+# (open_store(store_dsn())). ALWAYS open read_only — a viewer must never run
+# migrations or mutate the store (which would contend with a live sweep).
+# query_sweeps() is ordered newest-first.
 _sweep_store = None
 _sweep_id = None
 _sweep_meta = {}
@@ -594,21 +584,11 @@ def _try_sweep_store(store):
         return store, sweeps[0]["sweep_id"], sweeps[0]
     return None
 
-# 1. Canonical store (where P2.5 sweeps land).
+# Canonical store (where sweeps land).
 try:
-    _hit = _try_sweep_store(SQLiteResultStore.open(read_only=True))
+    _hit = _try_sweep_store(open_store(store_dsn(), read_only=True))
 except Exception:
     _hit = None
-# 2. Legacy per-dir /tmp DBs (older sweeps), read-only.
-if _hit is None:
-    for _cand in [Path(f"{_TMP}/agentsysperf_sweep"), Path(f"{_TMP}/agentsysperf_sweep_dry")]:
-        if (_cand / "agentsysperf_results.db").exists():
-            try:
-                _hit = _try_sweep_store(SQLiteResultStore(_cand, read_only=True))
-            except Exception:
-                _hit = None
-            if _hit is not None:
-                break
 
 if _hit is not None:
     _sweep_store, _sweep_id, _sweep_meta = _hit
@@ -645,7 +625,7 @@ else:
             _color, _label = BOTTLENECK_STYLE.get(_bottleneck or "", ("#616161", _bottleneck or "—"))
             st.metric("Bottleneck", _label)
         with _c3:
-            st.metric("Confidence", f"{_verdict['confidence']:.0%}")
+            st.metric("Rule confidence", f"{_verdict['confidence']:.0%}", help=_RULE_CONFIDENCE_HELP)
         if _knee:
             st.markdown(
                 f"**Knee** at density **{_knee['density']:g}** "

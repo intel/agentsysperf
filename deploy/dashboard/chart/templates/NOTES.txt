@@ -1,0 +1,45 @@
+REFERENCE IMPLEMENTATION ONLY. The AgentSysPerf dashboard is a sample UI provided for
+demonstration and evaluation. It is not part of the supported AgentSysPerf product, which
+is the command-line tool. It has no authentication of its own and is not intended for
+production use. If you deploy it, you are responsible for securing it, for example behind
+ingress-nginx basic-auth or your platform's gateway, and for restricting network access.
+
+{{ .Chart.Name }} {{ .Chart.Version }} installed as "{{ .Release.Name }}" in namespace {{ .Release.Namespace }}.
+{{ if .Values.ingress.enabled }}
+Served at http(s)://{{ .Values.ingress.host }}/{{ with .Values.baseUrlPath }}{{ . }}/{{ end }} (keep the trailing slash).
+{{- if .Values.ingress.basicAuth.secretName }}
+Login: ingress-nginx basic-auth from Secret {{ .Values.ingress.basicAuth.secretName }}. It is enforced only where
+IngressClass {{ .Values.ingress.className }} is ingress-nginx's. The chart adds no certificate: TLS for the host
+is yours, and over plain HTTP the password travels in the clear.
+{{- else }}
+WARNING: ingress.allowAnonymous is set. There is NO login: anyone who can reach
+{{ .Values.ingress.host }} reads every stored result.
+{{- end }}
+{{- else }}
+No Ingress (ingress.enabled=false). Whatever you put in front of the dashboard is its
+login{{ if .Values.launch.jobs.gatewayLogin }}: launch.jobs.gatewayLogin vouches for a gateway that signs people in, and the chart
+cannot check it{{ end }}. To look at it from your own machine:
+
+  kubectl -n {{ .Release.Namespace }} port-forward --address 127.0.0.1 svc/{{ include "asp-dashboard.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- end }}
+{{ if .Values.networkPolicy.enabled }}
+Only the pods named in networkPolicy.from may connect to the dashboard's port.
+{{- else }}
+WARNING: networkPolicy.enabled=false. Every pod in the cluster can reach the dashboard
+directly, past any login in front of it.
+{{- end }}
+{{- if eq .Values.persistence.mode "hostPath" }}
+{{- if eq (toString .Values.persistence.hostPathRunAs) "0:0" }}
+
+WARNING: persistence.hostPathRunAs=0:0. The dashboard runs as root on {{ .Values.persistence.hostPath }}.
+{{- else }}
+
+The pod runs as {{ .Values.persistence.hostPathRunAs }} on {{ .Values.persistence.hostPath }}; that directory must belong to that
+user on the node, or the pod stops and its log says so.
+{{- end }}
+{{- end }}
+{{- if or .Values.launchEnabled .Values.launch.jobs.enabled }}
+
+A launcher is on: whoever reaches the dashboard can start work
+{{- if .Values.launch.jobs.enabled }} (Kubernetes Jobs in {{ .Values.launch.jobs.namespace }}, under the dashboard's ServiceAccount){{ end }}.
+{{- end }}

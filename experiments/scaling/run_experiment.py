@@ -69,6 +69,7 @@ def run_matrix(
     print(f"  Placements:     {[p.value for p in matrix.placements]}")
     print(f"  Phase mixes:    {[m.value for m in matrix.phase_mixes]}")
     print(f"  Cores/agent:    {matrix.cores_per_agent}")
+    print(f"  Oversubscribe:  {matrix.oversubscribe}")
     print(f"  Output:         {output_dir}")
     print()
 
@@ -142,6 +143,17 @@ def main() -> int:
     parser.add_argument("--cores-per-agent", type=int, default=4)
     parser.add_argument("--turns", type=int, default=8)
     parser.add_argument("--output", type=str, default=None)
+    parser.add_argument("--oversubscribe", action="store_true",
+                        help="Let cpusets wrap the pool so more agents than cores "
+                             "share cores. Required to reach any contended density: "
+                             "without it a density beyond pool/cores-per-agent is "
+                             "SKIPPED, so every cell that ran had dedicated cores "
+                             "and the contention-inflection analysis had nothing to "
+                             "find. Note that 'spread' round-robin is bypassed under "
+                             "oversubscription (pinning._spread_assign has no "
+                             "wrap-around mode) — the cpusets become contiguous "
+                             "blocks over the 3-node pool, so prefer intra_node and "
+                             "cross_node when this flag is on.")
     parser.add_argument("--quiet", action="store_true")
 
     args = parser.parse_args()
@@ -157,6 +169,7 @@ def main() -> int:
             phase_mixes=[PhaseMix.COMPILE],
             cores_per_agent=args.cores_per_agent,
             turns=args.turns,
+            oversubscribe=args.oversubscribe,
         )
     elif args.medium:
         matrix = ExperimentMatrix(
@@ -165,11 +178,13 @@ def main() -> int:
             phase_mixes=[PhaseMix.COMPILE],
             cores_per_agent=args.cores_per_agent,
             turns=args.turns,
+            oversubscribe=args.oversubscribe,
         )
     elif args.full:
         matrix = ExperimentMatrix(
             cores_per_agent=args.cores_per_agent,
             turns=args.turns,
+            oversubscribe=args.oversubscribe,
         )
     else:
         # Custom from flags
@@ -188,6 +203,7 @@ def main() -> int:
             phase_mixes=mixes,
             cores_per_agent=args.cores_per_agent,
             turns=args.turns,
+            oversubscribe=args.oversubscribe,
         )
 
     run_matrix(matrix, output_dir, verbose=not args.quiet)

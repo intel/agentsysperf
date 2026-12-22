@@ -10,10 +10,14 @@
 # Start Langfuse for AgentSysPerf and create initial API keys.
 #
 # Usage:
-#   cd /path/to/agentsysperf
+#   cd <repo root>
 #   export LANGFUSE_NEXTAUTH_SECRET=$(openssl rand -base64 32)   # once; keep both
 #   export LANGFUSE_SALT=$(openssl rand -base64 32)              # stable (SALT hashes API keys)
+#   export LANGFUSE_DB_PASSWORD=$(openssl rand -hex 32)          # once; goes into a URL, so hex
 #   bash monitoring/langfuse/setup.sh
+#
+# Set LANGFUSE_PUBLIC_URL first if you reach Langfuse from another machine —
+# docker-compose.yml passes it to NEXTAUTH_URL, which auth redirects depend on.
 #
 # After running, export the printed env vars to enable tracing:
 #   export AGENTSYSPERF_LANGFUSE=1
@@ -24,10 +28,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# docker-compose publishes 7862 on this host, so localhost is correct for a
-# local run. Set $LANGFUSE_HOST when Langfuse serves a different address --
-# same variable the tracing client reads, so one export covers both.
-LANGFUSE_URL="${LANGFUSE_HOST:-http://localhost:7862}"
+LANGFUSE_URL="${LANGFUSE_PUBLIC_URL:-http://localhost:7862}"
 
 echo "=== Starting Langfuse on ${LANGFUSE_URL} ==="
 docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up -d

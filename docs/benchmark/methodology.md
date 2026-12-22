@@ -92,9 +92,14 @@ host CPU is different.
 
 ## Concurrency and density
 
-Each cell runs the task suite at a fixed agent concurrency (`c`). At
-`c = 5`, five containers run in parallel; at `c = 20`, twenty.
-Replicates (`k`) repeat the suite to grow the trial count.
+Each cell runs the task suite at a fixed agent concurrency (`c`), Harbor's
+`-n`. It is a ceiling: Harbor runs the cell's attempts × tasks trials
+through one semaphore of size `c`, so a cell never has more agents running
+than it has trials. `agentsysperf sweep run` therefore sizes each cell's
+attempts (Harbor's `-k`, passes through the suite) to its concurrency,
+`ceil(waves × c / tasks)` with two rounds of trials per slot by default: a
+cell at `c = 20` over 10 tasks has 4 attempts, 40 trials, enough to keep
+twenty containers running. Replicates repeat a whole cell.
 
 **Density** is the operating-point metric: `density = c / vCPU`. At
 density > 1, the agent count exceeds vCPU count and contention starts to

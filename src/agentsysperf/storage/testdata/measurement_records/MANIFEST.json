@@ -1,0 +1,8 @@
+{
+ "scope": "synthetic",
+ "note": "Every file in this directory is invented test data in the shape of a run's measurement_records.json: no host was measured. synthetic_l1_l3 has '::' span ids (l1 + l3 per workload); tb2_turns has '/' span ids (l1 + a wide perfspect payload per agent turn). Used by the store round-trip, the DAL fallback and the Prometheus export-parity tests.",
+ "files": [
+  "synthetic_l1_l3.records.json",
+  "tb2_turns.records.json"
+ ]
+}

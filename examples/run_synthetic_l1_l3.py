@@ -26,11 +26,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.benchmarks.synthetic_cpu import SyntheticCpuAdapter
-from src.measurements.l1_subspan import L1SubSpanMeasurement
-from src.measurements.l3_perf import L3PerfMeasurement
-from src.protocols import TaskSpec
-from src.runner import RunContext, track_span
+from agentsysperf.benchmarks.synthetic_cpu import SyntheticCpuAdapter
+from agentsysperf.measurements.l1_subspan import L1SubSpanMeasurement
+from agentsysperf.measurements.l3_perf import L3PerfMeasurement
+from agentsysperf.protocols import TaskSpec
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

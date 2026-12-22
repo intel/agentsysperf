@@ -254,7 +254,7 @@ def infer_stages(run_dir: Path) -> dict:
                 t0 = datetime.fromisoformat(started.replace('Z', '+00:00'))
                 t1 = datetime.fromisoformat(finished.replace('Z', '+00:00'))
                 duration = (t1 - t0).total_seconds()
-            except Exception:
+            except Exception:  # keeps the recorded duration  # nosec B110
                 pass
 
         # Compute average CPU% from mpstat samples during this trial's window

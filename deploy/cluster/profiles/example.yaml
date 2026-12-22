@@ -1,0 +1,106 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# Example measurement-cluster profile: three nodes, one platform node and two sandbox
+# nodes. Copy it, rename the nodes to yours and size the balloons to your CPUs.
+#
+# The ONE file that says what a measurement cluster must be. deploy/cluster/apply.sh
+# makes the live cluster match it; `apply.sh --verify` says where it does not. A topology
+# change is a diff to this file, and a run records this file's commit and hash.
+#
+# The node names below are placeholders. Every name here must be a node name
+# `kubectl get nodes` prints; profile.py refuses a profile whose roles name a node
+# that has no balloon.
+
+cluster: example-cluster
+
+# Roles each node plays. Each becomes the label agentsysperf.intel.com/<role>=true.
+#   platform  control plane, result store, gateway, ingress, dashboard
+#   sandbox   task pods            (container "runtime")
+#   driver    the run's driver Job (container "driver")   — exactly one node
+#   router    sandbox-router       (container "router"; agent-sandbox v1.x calls it
+#                                   "sandbox-router", and either name may be written:
+#                                   apply.sh matches the balloon to the router it finds)
+#
+# Both workers run sandboxes: what limits sandbox start-up is each node's containerd
+# (CRI calls per second, whatever its CPU), so a second sandbox node is a second
+# containerd. The driver and router go on the platform node: measured at N=128 the
+# router held well under one core of its grant and the driver a few cores, so neither
+# needs a node of its own.
+nodes:
+  node1: [platform, driver, router]
+  node2: [sandbox]
+  node3: [sandbox]
+
+# The kubelet's maxPods on each sandbox node. Host state (kubespray's
+# /etc/kubernetes/kubelet-config.yaml; its default is 110 and a kubespray re-run resets
+# it), so apply.sh only verifies it. Size it above the task pods one rung can hold plus
+# churn headroom: a 120 limit refused task pods at N=192 during pod churn (OutOfpods).
+max_pods:
+  node2: 160
+  node3: 160
+
+# CPU balloons per node, matched on CONTAINER NAME. A container that matches none lands
+# in `reserved`, which is sized from its CPU request: that is how the stock driver got
+# 4 CPUs. Every role a node plays must have its balloon on that node; profile.py
+# refuses a profile where it does not. The widths below assume 384 logical CPUs per
+# node; scale them to yours.
+balloons:
+  node1:
+    # Control plane, store, gateway, ingress, dashboard. etcd is a systemd service and
+    # runs on every CPU regardless.
+    reserved: 96
+    types:
+      # run-streams admits at most as many slots as the driver has CPUs, so this width is
+      # the ladder's ceiling: N <= 192. Its load is far smaller.
+      - {name: driver-balloon, container: driver, cpus: 192}
+      - {name: router-balloon, container: router, cpus: 32}
+      # One balloon per vllm pod, sized from its request, as the cluster default did.
+      # Capped so a future chat model cannot eat the node the store runs on.
+      - {name: vllm-balloon, container: vllm, cpus: 1, max_cpus: 64, one_balloon: false}
+  node2:
+    reserved: 96
+    types:
+      - {name: sandbox-balloon, container: runtime, cpus: 288}
+  node3:
+    reserved: 96
+    types:
+      - {name: sandbox-balloon, container: runtime, cpus: 288}
+
+router:
+  replicas: 28
+
+# The warm pool the CPU admission gate reads. Image-mode runs claim none of it, but with
+# no ready pod anywhere the gate fails open and only records that it skipped. On one node
+# only: the gate multiplies its balloon width by the pool's node count, so a second pool
+# node would double the capacity it admits against without adding a CPU.
+sandbox_pool:
+  name: python-pool-node2
+  node: node2
+  replicas: 8
+
+# The result store. A worker holds one connection at a time — its task's, then the
+# point-metadata write — so 600 is N=256 with 2x headroom. run-streams refuses a rung
+# that would not fit (one per slot + 10), so too small fails loudly, before it starts.
+store:
+  max_connections: 600
+  shared_buffers: 1GB
+  cpu: {request: "1", limit: "8"}
+  memory: {request: 2Gi, limit: 8Gi}
+
+observer:
+  # PerfSpect is installed per user, outside PATH. Name the binary's node path here and
+  # the role observer mounts its directory read-only so the Pre-flight page can report
+  # it per node. Leave it out when PerfSpect is on PATH or not installed.
+  # perfspect: /opt/perfspect/perfspect
+  # Hardware-counter sets one observer may hold open at once (agentsysperf/pmu). A
+  # characterize run uses one per task pod; a ladder one per node.
+  pmu_max_sets: 4
+
+dashboard:
+  base_url_path: ""        # serve at the host root

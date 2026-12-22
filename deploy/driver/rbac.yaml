@@ -1,0 +1,264 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# RBAC for a containerized agentsysperf driver.
+#
+# WHY THIS EXISTS, and why it is narrower than what it replaces: the driver used to
+# reach Kubernetes by shelling out to the `kubectl` binary, which inherits whatever
+# the invoking user can do — often cluster-admin, i.e. everything. These rules name
+# the three reads the driver actually performs, so a reviewer can check the claim
+# rather than trust it:
+#
+#   get nodes                         -> _node_runtime(): .status.nodeInfo.containerRuntimeVersion
+#                                        (the runc-vs-Kata axis a provisioning number is meaningless without)
+#   get services (router namespace)   -> _discover_router_url(): .spec.clusterIP
+#                                        (the hardcoded default in sandbox.py is stale and must not be trusted)
+#   get pods (task namespace)         -> _probe_pod(): .spec.nodeName, .metadata.creationTimestamp,
+#                                        .spec.runtimeClassName
+#
+# Four more, all reads, all for `run-streams --sandbox` (environments/pool.py):
+#
+#   list pods (task namespace)        -> pool_pod_names()/pool_nodes(): a pool's members by
+#                                        its own status.selector, and the nodes they landed on
+#   get,list sandboxwarmpools         -> pool_ready(): readyReplicas for the preflight gate,
+#                                        and discovery of which pools have any pods at all
+#   list sandboxes                    -> the cleanup barrier, which must prove zero rather
+#                                        than presume it. Pool mode needs the LIST even
+#                                        though it needs no writes, so it moved out of the
+#                                        optional image-mode Role below
+#   get balloonspolicies (kube-system) -> the sandbox pods' declared cpuset width, which is
+#                                        the CPU admission basis. See the separate Role at
+#                                        the bottom: this is the only grant outside the
+#                                        task namespace, and the alternative was `pods/exec`
+#   get,list,watch,create,delete
+#     sandboxclaims                   -> the pool-mode claim lifecycle. NOT router-mediated,
+#                                        despite how SandboxClient reads; see the rule
+#
+# And one for run-streams' maxPods gate (streams/backends.py _check_pod_headroom):
+#
+#   list pods (cluster-wide)          -> node_pod_headroom(): the pods already on a placement
+#                                        node, in every namespace, against its
+#                                        .status.allocatable.pods. Pinned task pods skip the
+#                                        scheduler, so past maxPods they error, not queue
+#
+# And the experiment Lease (launch/lease.py), the one write outside the sandbox CRs:
+#
+#   get,update,delete lease asp-experiment -> held for the length of an experiment, so a
+#   create leases                            second driver or the dashboard refuses to start.
+#                                            `create` cannot be limited by resourceNames,
+#                                            so it is a rule of its own
+#
+# Deliberately NOT granted, though a kubectl-based driver would have had them:
+#   * secrets — the router bearer token travels as $SANDBOX_ROUTER_TOKEN from a
+#     Secret mounted by the PodSpec (envFrom), so the driver never needs to read the
+#     Secret API. Injecting it is strictly narrower than granting `get secrets`.
+#   * pods/exec — the driver reaches task pods over the router's HTTP /execute, not
+#     the Kubernetes exec API. Nothing in the KEPT path needs it. This was the live
+#     alternative for the CPU admission basis and was declined: reading the
+#     realized cpuset ids out of a pod would have been more precise (it collapses HT
+#     siblings, which the declared width cannot), but it buys that precision with a
+#     grant that can run arbitrary commands in every task container.
+#   * nodes/proxy — only a kubelet /configz probe ever used it, and that probe is not
+#     part of this distribution.
+#   * create/delete on sandboxes — image mode needs this; pool mode does not. It is
+#     split into a separate optional binding below so a pool-only deployment is not
+#     handed write access it will never use.
+#
+# Namespaces are parameterised by convention, not templated: this file is applied
+# as-is and is the source the chart's templates/rbac.yaml was written from.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentsysperf-driver
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+---
+# Cluster-scoped because nodes are, and because the pods filling a node belong to
+# every namespace. Read-only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentsysperf-driver-node-reader
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentsysperf-driver-node-reader
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentsysperf-driver-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: agentsysperf-driver
+    namespace: agent-sandbox-system
+---
+# Namespaced reads. `list` is included alongside `get` only because the Kubernetes
+# python client's read paths and any future name-unknown lookup need it; `watch` is
+# not granted, as nothing in the driver watches.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentsysperf-driver
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxwarmpools"]
+    verbs: ["get", "list"]
+  # The whole claim lifecycle, because pool mode is a Kubernetes write path and not
+  # just an HTTP one. Worth stating, because the shape misleads: `SandboxClient` is
+  # built with a `SandboxDirectConnectionConfig(api_url=router_url)`, which makes it
+  # look as though the router claims on the driver's behalf. It does not — that config
+  # is the DATA plane (`/execute`, file writes). `create_sandbox()` still creates the
+  # SandboxClaim CR through the Kubernetes API with the driver's own credentials, then
+  # WATCHES it to resolve the assigned sandbox name, then `terminate()` deletes it.
+  # `watch` is again not optional and again not guessable from the call site.
+  # How a missing grant here presents: the claim 403s, the task never runs, and the
+  # run records `1 task execution failure ... 0/1 passed` with `reward=None`. A
+  # permissions problem arrives dressed as a benchmark result, so a pool-mode zero
+  # should always be checked against this Role before it is believed.
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Read-only on sandboxes, for every mode. `run-streams` cleanup is a barrier
+  # between slots: it lists this run's Sandboxes and refuses to continue unless the
+  # result is empty. Pool mode leaves none behind, so it never deletes — but it must
+  # still be able to LIST, or the barrier cannot tell "none" from "cannot see".
+  # create/delete stay in the image-mode Role below.
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list"]
+  # One experiment at a time, cluster-wide: the driver holds Lease asp-experiment while
+  # it runs (src/agentsysperf/launch/lease.py). A second driver, or the dashboard, reads it
+  # and refuses to start.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["asp-experiment"]
+    verbs: ["get", "update", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentsysperf-driver
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentsysperf-driver
+subjects:
+  - kind: ServiceAccount
+    name: agentsysperf-driver
+    namespace: agent-sandbox-system
+---
+# The one grant outside the task namespace, and the reason it is a separate Role
+# rather than folded into a ClusterRole: the NRI balloons policy is a single named
+# object in kube-system, and `get` on one CRD there is the whole ask. Naming it
+# separately keeps the blast radius readable — nothing else in kube-system is
+# reachable, and a reviewer can see that without diffing verb lists.
+#
+# WHY the driver needs it at all: the CPU admission gate for `run-streams --sandbox`
+# compares the planned slot count against the CPUs the sandbox pods are confined to.
+# That confinement comes from this policy (where NRI balloons are the pod-pinning
+# mechanism and kubelet's CPU Manager policy is `none`), and the only other way to
+# learn the width is to exec into a pod, which is a strictly wider grant.
+# `.status.nodes` is read alongside `.spec`, because a policy the nodes did not accept
+# declares a width that does not exist.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentsysperf-driver-balloon-reader
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+rules:
+  - apiGroups: ["config.nri"]
+    resources: ["balloonspolicies"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentsysperf-driver-balloon-reader
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentsysperf-driver-balloon-reader
+subjects:
+  - kind: ServiceAccount
+    name: agentsysperf-driver
+    namespace: agent-sandbox-system
+---
+# OPTIONAL — image mode only, and now WRITE-only-plus-watch: `get`/`list` on
+# sandboxes moved into the base Role above, because pool-mode cleanup has to list
+# them too. Pool mode claims a pre-existing warm sandbox through the router and needs
+# nothing further; image mode creates a Sandbox CR per task and deletes it in teardown
+# (_delete_owned_sandbox). Apply only if image mode is used, which for any *scored*
+# run it is (pool pods are uid 1000 with a read-only /, so harbor's Verifier cannot
+# create /logs/verifier there).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentsysperf-driver-image-mode
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+rules:
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    # `watch` (and the `list` it implies) is not optional and not obvious: the SDK
+    # WATCHES the Sandbox CR to wait for readiness rather than polling `get`. A
+    # get/create/delete-only Role passes every `kubectl auth can-i` check you would
+    # think to run, then fails at the first real provision with
+    # `cannot watch resource "sandboxes"` — found by running a provision, not by
+    # reading the code. Recorded here so the next person does not re-derive it.
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentsysperf-driver-image-mode
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentsysperf-driver-image-mode
+subjects:
+  - kind: ServiceAccount
+    name: agentsysperf-driver
+    namespace: agent-sandbox-system

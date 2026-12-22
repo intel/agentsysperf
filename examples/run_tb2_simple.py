@@ -11,7 +11,7 @@
 
 Usage:
     export OPENAI_API_KEY=sk-...
-    poetry run python examples/run_tb2_simple.py --limit 3
+    python examples/run_tb2_simple.py --limit 3
 """
 
 from __future__ import annotations
@@ -22,12 +22,13 @@ import sys
 import time
 from pathlib import Path
 
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
-from src.protocols import discover_measurements, discover_analyzers
-from src.runner import RunContext, track_span
-from src.storage.sqlite_store import SQLiteResultStore
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
+from agentsysperf.protocols import discover_measurements, discover_analyzers
+from agentsysperf.runner import RunContext, track_span
+from agentsysperf.home import store_dsn
+from agentsysperf.storage import open_store
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -81,7 +82,7 @@ def main() -> int:
     analyzers = discover_analyzers()
 
     # Storage
-    store = SQLiteResultStore(output_dir=output_dir)
+    store = open_store(store_dsn())
     store.store_run_metadata(
         run_id=run_id,
         metadata={
@@ -145,7 +146,7 @@ def main() -> int:
     print(f"Passed: {passed}/{len(task_specs)}")
     print(f"Measurements: {len(ctx.records)}")
     print(f"Verdicts: {len(analysis_results)}")
-    print(f"Database: {output_dir}/agentsysperf_results.db")
+    print(f"Store: {store.describe()}")
 
     return 0
 

@@ -1,0 +1,13 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: v2
+name: agent-sysperf
+description: >-
+  AgentSysPerf benchmark dashboard (Streamlit UI) over the result store (PostgreSQL, else
+  SQLite). Reference implementation only: a sample UI for demonstration and evaluation,
+  not part of the supported AgentSysPerf product (the command-line tool). It has no
+  authentication of its own and is not intended for production use; whoever deploys it
+  secures it and restricts network access to it.
+type: application
+version: 0.4.1
+appVersion: "2.0.0"

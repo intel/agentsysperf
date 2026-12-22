@@ -12,7 +12,7 @@
 # Ported from run_density_test.sh (Xeon 6787P / GNR SNC3, 2026-05-21), which is
 # the script that produced harness/results/density_test/. That script's three
 # load-bearing decisions are preserved verbatim, because they are the reason it
-# produced a real curve where src/sweep/harbor_sweep.py cannot:
+# produced a real curve where src/agentsysperf/sweep/harbor_sweep.py cannot:
 #
 #   1. `--n-tasks N` alongside `-n N`. harbor's -n is an asyncio.Semaphore over
 #      (n_tasks x attempts); passing -n alone caps peak concurrency at the task
@@ -101,6 +101,7 @@ PERF_EVENTS="cycles,instructions,cache-references,cache-misses"
 CPULIST_FILE="/sys/devices/system/node/node${NODE}/cpulist"
 if [[ ! -r "$CPULIST_FILE" ]]; then
     echo "ERROR: no NUMA node $NODE on this host. Available:" >&2
+    # shellcheck disable=SC2011  # sysfs names (nodeN): no spaces or newlines
     ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | xargs -n1 basename >&2
     exit 1
 fi
@@ -141,10 +142,12 @@ print(n)
 ")"
 
 # ─── Resolve the task package directory (content-addressed under the cache) ──
+# shellcheck disable=SC2012  # harbor's content-addressed directory names: no spaces or newlines
 TASK_DIR="$(ls -d "$HOME"/.cache/harbor/tasks/packages/terminal-bench/"$TASK"/*/ 2>/dev/null | head -1 || true)"
 if [[ -z "$TASK_DIR" ]]; then
     echo "ERROR: task '$TASK' not found in the harbor cache." >&2
     echo "Available:" >&2
+    # shellcheck disable=SC2012  # a listing for the reader, not parsed
     ls "$HOME"/.cache/harbor/tasks/packages/terminal-bench/ 2>/dev/null | sed 's/^/  /' >&2
     exit 1
 fi
@@ -296,6 +299,7 @@ run_density() {
     # even though per-process HW counters are broken while sepint5 is loaded.
     # No fixed -- sleep window: bracket the actual harbor run so the counter
     # window and the measured wall clock are the same interval.
+    # shellcheck disable=SC2016  # "$1" is expanded by the inner bash, on purpose
     perf stat -C "$CPUS" -e "$PERF_EVENTS" -x, -o "$CELL/perf.csv" -- \
         bash -c '
             trap "" INT
@@ -312,6 +316,7 @@ run_density() {
     # restrict it (measured: -C 0-15 returns a figure comparable to -a), so this
     # is whole-socket traffic including other tenants, not the cpuset's share.
     # Named *_socket so that cannot be misread as per-cell attribution.
+    # shellcheck disable=SC2016  # "$1" is expanded by the inner bash, on purpose
     perf stat -a -e uncore_imc/cas_count_read/,uncore_imc/cas_count_write/ \
         -x, -o "$CELL/membw.csv" -- \
         bash -c '
@@ -801,6 +806,7 @@ PY
     echo "host: $(hostname)"
     echo "model_name: $(lscpu | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2}')"
     echo "cores_total: $(nproc)"
+    # shellcheck disable=SC2012  # sysfs names (nodeN): no spaces or newlines
     echo "numa_nodes: $(ls -d /sys/devices/system/node/node[0-9]* | wc -l)"
     echo "node${NODE}_cpulist: $NODE_CPUS"
     echo "cpuset_used: $CPUS  (${NODE_CORES} cores)$([[ "$CPUS" != "$NODE_CPUS" ]] && echo '  [SUB-RANGE OVERRIDE]')"

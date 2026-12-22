@@ -1,0 +1,65 @@
+{{- /*
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+*/ -}}
+
+{{/* Only pvc mode needs claims; hostPath uses the node's own dirs and ephemeral an emptyDir. */}}
+{{- if eq .Values.persistence.mode "pvc" }}
+{{- if not .Values.persistence.results.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "agentsysperf.resultsClaim" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+  annotations:
+    # `helm uninstall` must NOT take the results with it. On a class whose reclaimPolicy
+    # is Delete — local-path is one — removing the PVC destroys the volume, and there is
+    # no snapshot here. This annotation is the only thing standing between a routine
+    # uninstall and the loss of measurement history.
+    helm.sh/resource-policy: keep
+    agentsysperf.io/purpose: >-
+      SQLite system-of-record ($AGENTSYSPERF_HOME) plus artifacts. Deleting this claim
+      destroys measurement history; reclaimPolicy on local-path is Delete.
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.persistence.results.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      # Generous relative to need: the store is single-digit MB, but artifacts
+      # accumulate per run and local-path cannot be expanded later.
+      storage: {{ .Values.persistence.results.size }}
+{{- end }}
+{{- if not .Values.persistence.harborCache.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "agentsysperf.harborCacheClaim" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+  annotations:
+    # Kept too, but for convenience rather than safety: losing this costs a re-download.
+    helm.sh/resource-policy: keep
+    agentsysperf.io/purpose: >-
+      harbor task registry cache, reached via $HOME/.cache/harbor. Separate from the
+      results claim because it is reproducible: losing it costs a re-download, not data.
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.persistence.harborCache.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.harborCache.size }}
+{{- end }}
+{{- end }}

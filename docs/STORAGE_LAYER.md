@@ -56,7 +56,7 @@ different read paths (dashboards globbing `/tmp`, a JSON→DB round-trip script,
 Prometheus re-push) each saw a different subset. The unification plan's root-cause
 table names this "split-brain" and the no-op `store_measurements()` as the actual
 risk — *not* the choice of engine
-(`docs/STORAGE_UNIFICATION_PLAN.md` §0, §8b).
+(the storage unification design that preceded this document).
 
 The design is three tiers with one system of record.
 
@@ -70,7 +70,7 @@ The design is three tiers with one system of record.
 
 > "SQLite stays the system of record. Already the correct zero-config choice …
 > Do NOT adopt ClickHouse/Postgres/S3 — overkill at this scale."
-> — `docs/STORAGE_UNIFICATION_PLAN.md` §8b
+> — the storage unification design
 
 The research behind that decision observed
 that every mature system is a hybrid — Langfuse runs Postgres + ClickHouse + Redis
@@ -79,12 +79,15 @@ a scale a single-researcher local benchmark never reaches. Writers here are minu
 apart. WAL gives one writer plus N concurrent readers, which is exactly the
 dashboard-reads-while-a-run-writes shape, with no service to operate.
 
-A server backend is a **seam, not a plan**: any non-`sqlite` DSN scheme raises
-`NotImplementedError` naming the scheme, and a Postgres backend would ship as an
-`agentsysperf.result_stores` entry-point plugin with zero caller changes. It is
-trigger-gated on (a) >1 host writing the same store, (b) sustained concurrent
-writers beyond WAL's comfort, or (c) per-user isolation/audit
-(`docs/STORAGE_IMPLEMENTATION_PLAN.md`, "Database-as-a-service"). **PLANNED.**
+The server backend that seam was kept for now **ships**: a `postgresql://` DSN
+selects `PostgresResultStore` (`src/agentsysperf/storage/postgres_store.py`, schema
+`schema_pg.sql`, the `postgres` extra), the same `ResultStore` protocol over a server,
+for the case the seam was gated on — more than one host writing one store, which is
+what a cluster of driver pods does. SQLite stays the zero-config default on one host.
+Selection is by DSN only, never by fallback: a DSN that is set but unusable aborts the
+run (§6), and any other scheme raises `StoreError` naming it. The schema of the two
+backends is kept in step by the same migration gate (§5): a server whose schema is
+ahead of or behind the build is refused, never re-stamped.
 
 ### Why DuckDB is additive, never blocking
 
@@ -102,7 +105,7 @@ promotes **six** hot metrics to typed indexed columns and keeps the long tail in
 `measurements.payload`:
 
 > "`payload` is the source of truth; promoted columns are a materialized index."
-> — `docs/STORAGE_UNIFICATION_PLAN.md` §2
+> — the storage unification design
 
 This gives the **promote-when-hot lifecycle**: a new metric lands in JSON with no
 migration → becomes a frequent filter → gets an expression index → stabilizes →
@@ -116,9 +119,9 @@ exist today, so filtering an unpromoted key is a full scan + `json_extract`.)
 |---|---|---|
 | SQLite store | system of record, incl. tokens and cost | authoritative |
 | Filesystem (`$AGENTSYSPERF_HOME/artifacts/`) | bulk evidence (EMON CSVs, plots) | DB stores **pointers only** |
-| Prometheus / Grafana | live-watch | "never the source of a published number" (§8b). The exporter branches on only `l1`/`l3`/`perfspect`, silently dropping `l1_system` and `emon`, so its aggregates *will* disagree with SQL over this DB. |
+| Prometheus / Grafana | live-watch | "never the source of a published number" (the storage design). The exporter branches on only `l1`/`l3`/`perfspect`, silently dropping `l1_system` and `emon`, so its aggregates *will* disagree with SQL over this DB. |
 | Langfuse | its own Postgres/ClickHouse/S3 | never merged; only `run_id` joins. SQLite is authoritative for tokens/cost — Langfuse's LiteLLM callback under-reports prompt tokens in multi-turn loops (measured 400,760 vs 22,904). |
-| `harness/results/` | a colleague's 18+ GNR baselines | **never read or written by any phase** (HARD RULE) |
+| `harness/results/` | earlier baseline datasets, not shipped | **never read or written by any phase** |
 
 ---
 
@@ -217,7 +220,7 @@ imply `NOT NULL` (`PRAGMA table_info` reports `notnull=0`).
 
 | Column | Type | Meaning | Gotchas |
 |---|---|---|---|
-| `run_id` | TEXT PK | Caller-supplied run identifier; a handle, not a fingerprint | Free text in practice (`synthetic_cpu_1785191912`, `run-a1b2c3d4`). ULID run_ids are **PLANNED** (`STORAGE_UNIFICATION_PLAN.md` §1) so **`ORDER BY run_id` is NOT chronological** — always `ORDER BY start_time`. A single NULL is technically insertable. |
+| `run_id` | TEXT PK | Caller-supplied run identifier; a handle, not a fingerprint | Free text in practice (`synthetic_cpu_1785191912`, `run-a1b2c3d4`). ULID run_ids are **PLANNED** (§8.2) so **`ORDER BY run_id` is NOT chronological** — always `ORDER BY start_time`. A single NULL is technically insertable. |
 | `start_time` | INTEGER | Unix epoch **seconds** at run start; sort key for `list_runs`/`latest_run` | `NOT NULL`, no default. The writer coerces a missing key to `0`, so start-time-less runs sort last rather than erroring. Migrations 0003/0005 backfill placeholder rows with `0`. **0 means unknown/synthetic, not 1970.** |
 | `end_time` | INTEGER | Unix epoch seconds at finish | NULL = still running *or* never reported. Not 0. The upsert uses `COALESCE(excluded.end_time, end_time)`, so a later write with `None` cannot erase it. |
 | `hardware_sku` | TEXT, no default (since 0008) | CPU SKU string | **NULL means "not recorded" — never assume a SKU.** `schema.sql` originally shipped `DEFAULT 'Intel Xeon Platinum 8592+'`, the SKU of the authoring host, which silently mislabelled every run that did not supply one. Migration **0008** rebuilt `runs` to drop that default. The default was already dead in practice (`store_run_metadata` always binds an explicit `metadata.get('hardware_sku')`, i.e. NULL), so 0008 removes the mislabelling mechanism without retro-editing history: pre-0008 rows that inherited the literal are indistinguishable from rows genuinely on 8592+ and are preserved as-is. Real runs on hosts whose CPUID carries no marketing SKU record that raw placeholder string instead. |
@@ -229,7 +232,7 @@ imply `NOT NULL` (`PRAGMA table_info` reports `notnull=0`).
 | `optimization_profile` | TEXT | `OptimizationProfile` applied, e.g. `amx_bf16` | NULL in all real runs. Free text, no enum. |
 | `numa_policy` | TEXT | `unpinned` / `socket_pinned` / `interleaved` | Convention only, no CHECK. Duplicated on `sweeps.numa_policy`; a sweep and its cells can disagree. |
 | `agentsysperf_version` | TEXT | Harness version — the provenance that makes a number defensible | **Renamed by migration 0007** from `agentperf_version` (which 0004 shipped). Pre-0007 DBs have the old name, and `persist_run` failed outright with *"table runs has no column named agentsysperf_version"*, rolling back the entire run write. NULL in all real runs — nothing populates it yet. |
-| `result_digest` | TEXT | Content hash; tombstone identity for a withdrawn published run | NULL everywhere; nothing computes it. The soft-delete workflow it exists for is **PLANNED** (`STORAGE_UNIFICATION_PLAN.md` §3). |
+| `result_digest` | TEXT | Content hash; tombstone identity for a withdrawn published run | NULL everywhere; nothing computes it. The soft-delete workflow it exists for is **PLANNED** (§8.2). |
 | `owner_id` | TEXT | Attribution principal (`$USER` locally, an auth principal on a server) | `list_runs(owner_id=None)` returns **everyone's** runs (the shared view); passing a value scopes to one owner. `None` is not a filter-for-NULL. |
 | `owner_kind` | TEXT | How `owner_id` was established: `os_user` / `oidc` / `token` | |
 | `host_id` | TEXT | Hostname | **Cross-host comparisons MUST group on this** — `hardware_sku` alone does not distinguish two nodes of the same SKU. |
@@ -286,7 +289,7 @@ identity: a task result only means anything relative to its run.
 | `passed` | BOOLEAN `NOT NULL` | Verifier outcome | SQLite has no boolean type: NUMERIC affinity, stored as INTEGER 0/1 (`typeof(passed)='integer'`). The writer coerces `result.get('passed', False)`, so an omitted key means *false*. It is also the **only** field the upsert does not `COALESCE` — a re-store with a missing key **flips a passing task to failed**. |
 | `duration_s` | REAL | Wall-clock duration in **seconds** | Seconds here, while `measurements.duration_us` and every `spans.*_us` are microseconds. Cross-table math needs 1e6. NULL ≠ 0. |
 | `num_turns` | INTEGER | Agent turns (LLM round-trips) | NULL on all real rows. The write path *does* pass it from the adapter's `extra`, so NULL means the adapter didn't report it. |
-| `num_commands` | INTEGER | Shell commands executed | NULL on all real rows. The TB adapter **does** report it (`benchmarks/terminal_bench/adapter.py:376-377` populates `extra['num_commands']`), but `run_driver.py:322` forwards only `num_turns` into the task-result dict, so it is dropped in the driver — a one-line gap, not a missing measurement. |
+| `num_commands` | INTEGER | Shell commands the agent issued | Filled by the `litellm` agent, one per shell action (the `submit` action is not one), so it matches the run's `tool_call` spans; it is also the K of "after the agent ran K command(s)" in a trial's error. NULL where the agent does not count them (Terminus-2, the no-op agent), and on a task that never ran (`not run: ...`). |
 
 **Constraints.** `FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE`
 (added by 0003; the baseline FK had no cascade), enforced only because the store
@@ -334,15 +337,15 @@ upsert can never silently collapse two genuine records.
 | `measurement_id` | INTEGER PK AUTOINCR | Surrogate row id | **Internal.** Monotonic, never reused, tracked in `sqlite_sequence`. Do not persist as an external reference — a re-import assigns new ones. |
 | `run_id` | TEXT `NOT NULL` | Owning run | FK CASCADE to `runs`; the parent must pre-exist. |
 | `span_id` | TEXT `NOT NULL` | The span this record annotates | **No FK to `spans`.** Measurements exist for spans never written to `spans` — on the live DB only the one TB2 run has any `spans` rows at all, so an `INNER JOIN spans` drops every other run's measurements. Do not `INNER JOIN spans`. |
-| `layer` | TEXT `NOT NULL` | Which probe produced the row | Shipped values: `l1` (per-process resource), `l1_system` (whole node), `l3` (perf counters), `emon`, `perfspect`. **The DDL comment omits `l1_system`** even though it is a third of real rows and is `ScalingAnalyzer.input_layers`. Free text, no CHECK. **Layer determines which promoted columns are non-NULL — always filter by layer before averaging one.** |
+| `layer` | TEXT `NOT NULL` | Which probe produced the row | Shipped values: `l1` (per-process resource), `l1_system` (whole node), `l3` (perf counters), `perfspect`; `emon` rows come only from the optional EMON plugin, which is not part of this release. **The DDL comment omits `l1_system`** even though it is a third of real rows and is `ScalingAnalyzer.input_layers`. Free text, no CHECK. **Layer determines which promoted columns are non-NULL — always filter by layer before averaging one.** |
 | `task_id` | TEXT | Denormalized task attribution | **Derived**: `span_id.split('::')[-1] if '::' in span_id else span_id`. Deliberately verbatim the Prometheus exporter's label rule, so a store-backed exporter emits the same label set. **Not** guaranteed equal to `task_results.task_id`, and a different rule from `spans.task_id`. |
-| `duration_us` | INTEGER | Span duration in **microseconds** | Populated for `l1` only; NULL for `l1_system`/`l3`, which emit `duration_s` (seconds) inside the payload instead. The plan doc proposed REAL; shipped INTEGER. |
+| `duration_us` | INTEGER | Span duration in **microseconds** | Populated for `l1` only; NULL for `l1_system`/`l3`, which emit `duration_s` (seconds) inside the payload instead. The storage design proposed REAL; shipped INTEGER. |
 | `cpu_time_s` | REAL | CPU time consumed, **seconds** | **The canonical NULL-vs-zero trap.** NULL on every non-`l1` row (the probe does not emit the key); within `l1`, both exact `0.0` and real positive values are common — measured 11 zeros vs 70 positive. `0.0` = the probe measured and got zero. `AVG()` ignores the NULLs but *includes* the zeros, dragging the mean down. |
 | `cpu_pct_mean` | REAL | Mean CPU utilization **percent** over the span | `l1` only. `l1_system`'s node-level equivalents live **only** in the payload as `cpu_avg`/`cpu_p50`/`cpu_p95`/`cpu_peak` and are not promoted — so "average CPU" means a different thing per layer. |
 | `rss_kb_peak` | INTEGER | Peak RSS in **kilobytes** | KB, not bytes, not MB (contrast `sweep_points.mem_avail_mb_min`, which is MB). `l1` only. |
 | `ipc` | REAL | Instructions per cycle | `l3` and `perfspect` only; NULL on every `l1`/`l1_system`/`emon` row. `duckdb_analytics.ipc_by_benchmark` correctly guards `WHERE m.ipc IS NOT NULL` — but that guard alone is **not enough**: it admits both layers, and perf-stat and perfspect disagree by ~2× on the same workload (measured `synthetic-cpu`: `l3` n=22 avg 2.373 vs `perfspect` n=12 avg 1.024). **Add `AND layer = …` and report per layer.** Its sibling `avg(cache_miss_pct)` column is silently `l3`-only inside that same ipc-gated result set. |
 | `cache_miss_pct` | REAL | Cache miss rate, **percent** | **`l3` only in practice.** `ipc` is promoted from both `l3` and `perfspect`, but perfspect payloads carry no `cache_miss_pct` key at all (`perfspect/measurement.py` has no mapping for it; only `l3_perf/probe.py` emits it), so it is NULL on every perfspect row — measured `l3` 64/64 non-NULL, `perfspect` 0/13. Which cache level is *not* encoded in the name; the `l3` payload separately carries `llc_miss_per_s` and `branch_miss_pct`. |
-| `payload` | JSON `NOT NULL` | The full probe payload — **the source of truth** | Always `json.dumps` of a dict. Key sets differ wildly by layer (see below). Byte-equal round-trip is the *intended* contract, but the test that pins it (`test_measurements_roundtrip.py::test_p1_roundtrip_real_docs_payloads`) is `skipif`-gated on `docs/*/measurement_records.json`, which does **not** exist in the repo — so `pytest -rs` reports it SKIPPED and byte-equality is **not** actually enforced in CI today. `node_id` and `kind` live **only** here (the plan proposed them as columns; they did not ship). |
+| `payload` | JSON `NOT NULL` | The full probe payload — **the source of truth** | Always `json.dumps` of a dict. Key sets differ wildly by layer (see below). Byte-equal round-trip is the *intended* contract, but the test that pins it (`test_measurements_roundtrip.py::test_p1_roundtrip_real_docs_payloads`) is `skipif`-gated on a corpus of real `measurement_records.json` files under `docs/`, which the repository does **not** ship — so `pytest -rs` reports it SKIPPED and byte-equality is **not** actually enforced in CI today. `node_id` and `kind` live **only** here (the plan proposed them as columns; they did not ship). |
 | `seq` | INTEGER | 0-based insertion order within the run | `query_measurements ORDER BY seq` is the **only** stable ordering — `measurement_id` order can diverge after upserts. The counter continues past the run's existing max, so **re-storing the same records assigns new higher `seq` values** (relative order preserved, absolute values not stable, gaps appear). Load-bearing for the PhaseProfiler, which parses turn order from `span_id` in `seq` order. |
 | `schema_version` | TEXT, `DEFAULT '0.4'` | Measurement-row schema version | **The one default that actually fires** — `store_measurements` omits the column from its 12-column INSERT, so all real rows read `'0.4'`. Unrelated to `spans.schema_version` (`'0.3'`) and to `PRAGMA user_version` (7). |
 
@@ -353,7 +356,7 @@ upsert can never silently collapse two genuine records.
 | `l1` | 9 keys: `cpu_pct_mean, cpu_pct_peak, cpu_time_s, duration_us, kind, node_id, num_threads_peak, rss_kb_peak, sample_count` — plus an optional 10th, `phase`, on the six-phase adapter path (measured on 51 of 81 live `l1` rows) |
 | `l1_system` | 15 keys: `cpu_avg, cpu_p50, cpu_p95, cpu_peak, ctx_sw_per_s_avg, duration_s, iowait_pct_avg, kind, logical_cpus, mem_avail_mb_min, mem_used_mb_max, node_id, runqueue_avg, runqueue_max, sample_count` |
 | `l3` | 9 keys: `branch_miss_pct, cache_miss_pct, duration_s, events, ipc, kind, llc_miss_per_s, node_id, sample_counts` |
-| `perfspect` | **53 keys (measured** — identical on all 13 live rows). Wide but flat: `ipc`, `cpi`, `kernel_cpi`, frequency, power, per-instruction TLB/cache MPIs, LLC and NUMA bandwidth, IO/DDIO breakdowns. **No TMA keys.** The TMA hierarchy *is* computed in `perfspect/measurement.py:466-489`, but it is gated on `frontend_bound`/`backend_bound`/`bad_speculation`/`retiring` all being present, and perfspect emitted no `TMA_*(%)` CSV columns on this rig — so `tma_dominant_bucket`/`tma_classification` reach **no** stored payload (`[k for k in keys if 'tma' in k]` → `[]`). |
+| `perfspect` | **115 distinct keys (measured** across 11 live rows; not all rows carry all keys). Wide but flat: `ipc`, `cpi`, `kernel_cpi`, core and uncore frequency, C6 residency, per-instruction TLB/cache MPIs, LLC and NUMA bandwidth, IO/DDIO breakdowns. **NO power or energy key** — no watt, joule, RAPL or energy figure appears in any stored payload, so nothing here supports a perf-per-watt or joules-per-token number (an earlier version of this row, and the plugin's own docstring, wrongly listed "power"). **TMA keys DO now reach the store** (`tma_frontend_bound(pct)` … `tma_......mem_bandwidth(pct)`, plus the derived `tma_dominant_bucket`/`tma_classification` from `perfspect/measurement.py`) — the earlier "no TMA keys" finding held only for the older 53-key rows, whose CSV carried no `TMA_*(%)` columns. |
 | `emon` | **3 keys: `arch`, `csv_path`, `mode`** — a **POINTER to an off-DB CSV, with no metrics at all** (e.g. `{"csv_path": ".../emon_run_system_view_details.csv", "mode": "whole_run", "arch": ""}`). `emon` rows also populate **zero** promoted columns (verified: `duration_us`, `cpu_time_s`, `cpu_pct_mean`, `rss_kb_peak`, `ipc`, `cache_miss_pct` all 0 non-NULL across every `emon` row). **Any layer-agnostic metric aggregation must exclude `emon`** — it contributes rows and no numbers. |
 
 Note `l1` emits `duration_us` (promoted) while `l1_system`/`l3` emit `duration_s`
@@ -395,7 +398,7 @@ hardware analysis, no store-backed Prometheus exporter, no DuckDB acceleration.
 
 **Grain.** One row per recorded agent execution **step** — an LLM call, a tool call,
 a routing decision, a plan-build step, or an agent-step boundary. Mirrors
-`src/trace/schema.py::StepTrace` v0.3.
+`src/agentsysperf/trace/schema.py::StepTrace` v0.3.
 
 **Primary key.** Composite `PRIMARY KEY (run_id, span_id)` — already correct in the
 baseline and untouched by every migration. `span_id` is unique only **within** a run.
@@ -441,7 +444,7 @@ no folding into `extra`: `runtime_id`, `session_id`, `deployment_id`,
 `routing_reason`, `quality_score`, `kv_cache_hit`, `dispatch_mode`, `wall_clock_ms`,
 `queue_wait_ms`, `worker_id`, `batch_id`, `batch_size`. Both sides claim
 `schema_version` `'0.3'` and the module docstring calls the schema byte-compatible
-with AgentOptimizer's `agentflow/core/schema.py` v0.3 — but a StepTrace
+with an external agent runtime's trace schema v0.3 — but a StepTrace
 round-tripped through this store loses over a third of its fields, including the
 routing and caching provenance.
 
@@ -585,14 +588,14 @@ identity is `UNIQUE(run_id, kind, name)`. The surrogate also encodes recency, wh
 
 **Writers.** `store_artifact(run_id=, kind=, name=, path=)` — uses `self._commit()`,
 so it *is* `persist_run`-safe. Called only from the EMON collection drivers, which
-ship with the separate Intel-only `agentsysperf-emon` plugin.
+ship with a separately installed EMON plugin, not with this repository.
 
 **Readers.** `get_artifact_path(run_id, kind=None, name=None)` → first **existing**
 path, `ORDER BY artifact_id DESC`; `list_artifacts(run_id, kind=None)` →
 `run_id, kind, name, path ORDER BY artifact_id` (ascending, and **without** an
 existence filter, so it can list paths that no longer resolve). Wrapped by
 `dashboard_data.get_artifact_path` (store first, then a legacy dir+glob fallback);
-consumed by `demo_app.py` and the EMON analyzer (the `agentsysperf-emon` plugin),
+consumed by `demo_app.py` and the EMON plugin's analyzer,
 both of which need a real on-disk file.
 
 **Why it exists.** Bulk per-run files — EMON pyEDP CSVs, scaling PNGs,
@@ -610,8 +613,9 @@ Without it, `EmonAnalyzer` and image rendering fall back to fragile glob heurist
 **Grain.** One row per concurrency-scaling **sweep**. A sweep groups many runs (one
 per density point × replicate) and sits **above** `runs`.
 
-**Primary key.** `sweep_id TEXT PRIMARY KEY` (observed convention
-`f'sweep_{int(time.time())}'`).
+**Primary key.** `sweep_id TEXT PRIMARY KEY` (default
+`f'sweep_{int(time.time())}_{uuid4().hex[:8]}'`; sweeps stored before 2.0.0rc1 carry
+`sweep_<epoch>` without the suffix).
 
 | Column | Type | Meaning | Gotchas |
 |---|---|---|---|
@@ -624,7 +628,7 @@ per density point × replicate) and sits **above** `runs`.
 | `model` | TEXT | Model used | `'agentsysperf-proxy'` means the LLM was **replayed**, not called. |
 | `replay_fixture` | TEXT | Path to the replay fixture — which recorded trajectory | NULL means live-LLM mode (or a dry run). A host-local path that will not resolve elsewhere. |
 | `benchmark` | TEXT | The benchmark swept | **Named `benchmark`, not `benchmark_id`** — inconsistent with `runs.benchmark_id` and `benchmarks.benchmark_id`, and there is no FK. Nothing joins sweeps to benchmarks. |
-| `metadata` | JSON | Keys outside the eight promoted ones | **Carries the integrity flag**: `data_source = 'synthetic'` (dry-run, modeled points, no Harbor) or `'measured'`, precisely so a dashboard can badge a synthetic sweep. **A consumer that ignores `metadata.data_source` can publish modeled numbers as measured ones.** Clobbered, not merged, on upsert. |
+| `metadata` | JSON | Keys outside the eight promoted ones | **Carries the integrity flag**: `data_source = 'synthetic'` (dry-run, modeled points, no Harbor) or `'measured'`, precisely so a dashboard can badge a synthetic sweep. **A consumer that ignores `metadata.data_source` can publish modeled numbers as measured ones.** `sweep run` (2.0.0rc1 on) also records how each cell's Harbor `-k` was chosen: `attempts` (the fixed number, or null when sized per cell) and `waves`; and, for a measured sweep, its task images: `image_source` (`prebuilt`, the default, or `local_build` under `--force-build`) and `task_images`, per task `{"source": "prebuilt", "image": <reference>}` or `{"source": "local_build"}`. A dry run prepares no image and records neither. Clobbered, not merged, on upsert. |
 
 **Introduced by.** `schema.sql`. Never altered by any migration.
 
@@ -661,12 +665,12 @@ each cell **is** a distinct run (observed convention
 | `sweep_id` | TEXT `NOT NULL` | Owning sweep | The only FK-constrained column in this table. |
 | `run_id` | TEXT `NOT NULL` | The per-cell run this point summarizes | **NO foreign key to `runs`** — confirmed by `PRAGMA foreign_key_list`, which shows only the sweeps FK. A sweep_point can reference a nonexistent run and nothing complains; `harbor_sweep` compensates by calling `_ensure_run_row` first. It is also why `delete_run` must app-level `DELETE FROM sweep_points WHERE run_id = ?`. The writer passes `point.get('run_id')`, so a point dict missing the key raises an IntegrityError that is **caught and logged, silently dropping the cell**. |
 | `density` | REAL | `concurrency / vcpu_basis` — agents per vCPU. The sweep's X axis | **Meaningless without `sweeps.vcpu_basis` AND `vcpu_basis_kind`.** Derived and denormalized. Half of `idx_sweep_points_density` and the `ORDER BY` of `query_sweep_points`, so a NULL scrambles the curve. |
-| `concurrency` | INTEGER | N agents run in parallel for this cell | **The requested ceiling, not achieved parallelism.** Harbor's `-n` is an `asyncio.Semaphore` ceiling over `n_attempts × n_tasks`, so peak concurrency is `min(n, n_trials)`; on a 10-task/1-attempt set every cell from d=0.25 to d=3.0 actually ran ~10 concurrent agents. |
+| `concurrency` | INTEGER | N agents run in parallel for this cell | **The requested ceiling, not achieved parallelism.** Harbor's `-n` is an `asyncio.Semaphore` ceiling over `n_attempts × n_tasks`, so peak concurrency is `min(n, n_trials)`. Before 2.0.0rc1 `sweep run` passed `-k 1` over 10 tasks by default, so on such sweeps every cell from d=0.25 to d=3.0 actually ran ~10 concurrent agents; since then it sizes each cell's attempts to its concurrency and refuses a cell with fewer trials (`metadata.attempts`, `metadata.trials_planned`), and records what the cell achieved in `metadata.achieved_concurrency_peak` / `_mean`. |
 | `replicate` | INTEGER | Replicate index for this (density, concurrency) point | **Not part of the PK** — replicates are distinguished only by having their own `run_id`. Aggregating a density point means `GROUP BY density` and averaging across replicates. |
 | `elapsed_s` | REAL | Cell wall time, **seconds** | |
 | `throughput_per_min` | REAL | `trials / (elapsed_s / 60)` — trials per **minute**. The Y axis | Derived and denormalized; nothing enforces the identity, so a stored value can disagree with a recomputation. |
 | `completed_trials` | INTEGER | Trials that finished in this cell | **NULL ≠ 0.** A cell where everything failed (0) is materially different from one never measured (NULL), and the throughput numerator silently differs. |
-| `p95_trial_latency_s` | REAL | 95th-percentile per-trial latency, seconds | A **percentile** — cannot be averaged across replicates or cells to get a valid overall p95. Documented defect: persisted as `0.0` on every real sweep today (§8). |
+| `p95_trial_latency_s` | REAL | 95th-percentile per-trial latency, seconds | A **percentile** — cannot be averaged across replicates or cells to get a valid overall p95. Documented defect: persisted as `0.0` on every real sweep before 2.0.0rc6 (§8); NULL when no trial in the cell has an agent window. |
 | `cpu_avg` | REAL | Node-level mean CPU **percent** over the cell window | Rolled up from the **`l1_system`** measurement layer, i.e. copied out of `measurements.payload`. Denormalized — the source rows may change independently. **Node-wide**, so on a shared machine it includes other tenants' load. |
 | `cpu_p95` | REAL | p95 node CPU percent | Percentile — not averageable. |
 | `cpu_peak` | REAL | Peak node CPU percent | A single sample's max — highly sensitive to the `l1_system` sampling interval; not comparable across sweeps with different sample rates. |
@@ -674,7 +678,7 @@ each cell **is** a distinct run (observed convention
 | `ctx_sw_per_s` | REAL | Context switches per **second** | The payload key is `ctx_sw_per_s_avg` — it is a mean over the window, not an instantaneous rate. |
 | `mem_avail_mb_min` | REAL | Minimum available memory, **megabytes** | MB, not KB (contrast `measurements.rss_kb_peak`). A **minimum**, so averaging across replicates is meaningless. |
 | `iowait_pct_avg` | REAL | Mean iowait, percent of CPU time | NULL ≠ 0. |
-| `metadata` | JSON | Keys outside the 15 promoted ones | `'{}'` not NULL; clobbered on upsert. Per-task detail (`per_task_points`) is **not** stored here — it only feeds the in-memory `ScalingAnalyzer` call. |
+| `metadata` | JSON | Keys outside the 15 promoted ones | `'{}'` not NULL; clobbered on upsert. Per-task detail (`per_task_points`) is **not** stored here — it only feeds the in-memory `ScalingAnalyzer` call. Written by `sweep run` (2.0.0rc1 on): `attempts` (the cell's Harbor `-k`) and `trials_planned` (attempts × tasks: the trials the cell runs; a cell planned with fewer trials than its concurrency is refused before the sweep starts, so at most `concurrency` of them run at once); and, measured from the cell's Harbor `result.json` windows (`started_at`/`finished_at`, `environment_setup`, `agent_execution`): `achieved_concurrency_peak` (most trials open at once), `achieved_concurrency_mean` (time-weighted mean over the first start to the last finish), `agent_concurrency_peak` (most `agent_execution` windows open at once), `env_setup_s_mean` / `env_setup_s_max` (seconds), `trials_missing_timestamps` (trials lacking one or more of those windows, counted; a trial is left out only of the figures whose window it lacks) and `concurrency_shortfall` (`concurrency` − peak, 0 when reached). A figure no trial could supply is null, not 0. `ScalingAnalyzer` and the dashboards do not read them yet. |
 
 **Constraints.** `FOREIGN KEY (sweep_id) REFERENCES sweeps(sweep_id)` with **`NO
 ACTION`** — deleting a `sweeps` row while its points exist would fail, which is why
@@ -695,10 +699,9 @@ density, replicate`; `ScalingAnalyzer.analyze_sweep`; `demo_app.py` and
 throughput and node-saturation signals per operating point, and deriving those on the
 fly would mean re-scanning every cell run's `l1_system` measurement rows on every
 dashboard render. It is the **only** place the cell-level rollup lives, so losing it
-loses the sweep even though the per-cell runs still exist. An internal UX assessment
-notes the dashboard's sweep page reads this table and is therefore unaffected by the
-planned sweep-runner rewrite **as long as the replacement keeps writing here** —
-making this table's shape a de-facto stable contract.
+loses the sweep even though the per-cell runs still exist. The dashboard's sweep page reads this table and is therefore unaffected by the
+planned sweep-runner rewrite **as long as the replacement keeps writing here**, which
+makes this table's shape a de-facto stable contract.
 
 ---
 
@@ -729,8 +732,8 @@ also serves bare `WHERE run_id = ?` by left prefix.
   sort-on-scan that degrades as runs accumulate.
 - **No JSON1 expression indexes** over `measurements.payload`. All indexes are
   origin `c`/`pk`/`u`. Filtering an unpromoted payload key is a full scan +
-  `json_extract` — keep it off hot paths or push it to DuckDB. (**PLANNED**:
-  `STORAGE_UNIFICATION_PLAN.md` line 246.)
+  `json_extract` — keep it off hot paths or push it to DuckDB. (**PLANNED**,
+  see §8.2.)
 - **No VIEWs of any kind.** `sqlite_master` has no `type='view'` rows on any DB.
   There is no stable projection layer inside the database to hide 0003/0007-style
   reshapes — §7 gives you one to install on your own connection.
@@ -755,8 +758,8 @@ A **handle, not a fingerprint**. The documented invariant is byte-identity: one
 `trace_user_id`, with user/host/benchmark scope **never** folded into it — owner
 identity is a *column* (`owner_id`/`owner_kind`/`host_id`), because folding it into
 the id would desync the Pushgateway and Langfuse sides
-(`docs/STORAGE_IMPLEMENTATION_PLAN.md` invariant 1). ULID run_ids are **PLANNED**
-(`STORAGE_UNIFICATION_PLAN.md` §1); shipped ids are `f'{benchmark}_{stamp}'` or
+(a design invariant). ULID run_ids are **PLANNED**
+(§8.2); shipped ids are `f'{benchmark}_{stamp}'` or
 `f'run-{uuid4().hex[:8]}'`, so **`ORDER BY run_id` is not chronological**.
 
 ### `span_id` shapes — there is no single grammar
@@ -806,7 +809,7 @@ adds 9 rows that look like ordinary runs.
 **Mechanism.** `PRAGMA user_version` plus ordered `storage/migrations/000N_*.sql` —
 "alembic-lite", zero new dependency. Alembic arrives only if Postgres does.
 
-**How the runner works** (`src/storage/sqlite_store.py`):
+**How the runner works** (`src/agentsysperf/storage/sqlite_store.py`):
 
 1. `_ensure_db()` unconditionally `executescript(schema.sql)` **first** (all
    `IF NOT EXISTS`, so a no-op on an existing DB), commits, then `_run_migrations()`.
@@ -864,24 +867,15 @@ implicitly commits any pending transaction, making a Python-side `BEGIN` a no-op
    while `user_version` was actually 2, the new table existed, and the violating row
    was still there. **A failed migration can leave the DB versioned as successful
    with bad data, and the next open skips it.**
-2. **Migration numbering has no collision detection.** `0007` has two *file*
-   claimants — the committed `0007_rename_agentsysperf_version.sql` on main versus
-   `0007_agent_side_metric.sql` in PR #5 — plus a third, still-unnumbered `0007`
-   proposal in an internal scaling-visualization plan. (PR #5's own rename is
-   numbered **0008**, not a second `0007`.) With two `0007` files present,
-   `sorted()` applies whichever sorts first (`…agent_side…` < `…rename…`) and
-   **silently skips** the other, because the skipped file's version is no longer
-   `> current`. Both outcomes were reproduced by dropping PR #5's two files into
-   `migrations/`:
-   - **An existing v7 DB will not open at all**:
-     `RuntimeError: Migration 0008_rename_agentperf_version_column.sql failed
-     (DB left at version 7): no such column: "agentperf_version"` — because the
-     committed 0007 already performed that rename. Worse than a silent skip: the
-     store is unreachable until the migration set is renumbered.
-   - **A fresh DB lands at `user_version = 8`** with the correct shape
-     (`runs.agentsysperf_version` plus `task_results.agent_side_s`/`censored`),
-     because the skipped `0007` rename is redundant with PR #5's `0008`. So the
-     same migration set produces a working fresh DB and a bricked existing one.
+2. **Migration numbering is guarded by a test, not by the runner.** The runner
+   versions the store by the leading integer of each file and skips any migration
+   whose number is not above `user_version`, so two files sharing a number do not
+   collide loudly: whichever sorts second is **silently skipped**, on a fresh store as
+   much as a populated one. This happened when two branches each added a migration
+   numbered the same; one was renumbered.
+   `src/agentsysperf/storage/test_migration_numbering.py` now fails on any duplicate or
+   unparseable number, so the collision is caught before it ships, but the runner
+   itself still trusts the numbering.
 
    Consequence for you: **`PRAGMA user_version` is necessary but not sufficient** —
    also probe for the specific columns you read (§7.2).
@@ -907,7 +901,7 @@ problem.
 **`PRAGMA foreign_keys` is per-connection and OFF by default in SQLite.** Re-setting
 it on every new connection is load-bearing: without it every `ON DELETE CASCADE` in
 this schema is decorative and `delete_run` would silently orphan children. Pinned by
-`test_measurements_roundtrip.py::test_p0_pragmas_and_version`, which asserts
+`test_measurements_roundtrip.py::test_pragmas_and_version`, which asserts
 `foreign_keys == 1`, `journal_mode == 'wal'` and `user_version >= 1`. **An external
 consumer opening the file with its own `sqlite3` connection gets no referential
 integrity unless it sets the pragma itself.**
@@ -933,7 +927,7 @@ viewer it is looking at a v4 shape. Feature-detect (§7.2).
 
 Conversely, **auto-migrate-on-open is in-place and one-way**: opening a DB as a
 *writer* upgrades it. Never point a writer at someone else's DB
-(`STORAGE_IMPLEMENTATION_PLAN.md`, DECISIONS 2026-06-11).
+(a design decision of 2026-06-11).
 
 ### Transaction discipline
 
@@ -1024,7 +1018,7 @@ never by ordinal position (0003 physically reordered `task_results`; 0007 rename
   `query_verdicts`, `list_artifacts`, `list_benchmarks`
 - The eight `v_*` views in §7.3 — the intended external projection layer
 
-**INTERNAL — no promise; do not persist or display.**
+**IMPLEMENTATION DETAIL — no promise; do not persist or display.**
 `measurement_id` / `verdict_id` / `artifact_id`; all three derived `task_id`
 columns; the five unrelated "version" concepts; `runs.total_tasks` /
 `passed_tasks` (denormalized, dead defaults); the `hardware_sku` DDL default;
@@ -1045,7 +1039,7 @@ runs. Check `v_run_header.span_rows` per run rather than assuming either state);
 indistinguishable from a real zero, and an unset outcome reads as success);
 `sweeps` / `sweep_points` (0 rows — sweeps still write to `/tmp`);
 `sweep_points.concurrency` (requested ceiling, not achieved),
-`p95_trial_latency_s` (persisted 0.0), `sweeps.numa_policy` (stored, never applied);
+`p95_trial_latency_s` (persisted 0.0 before 2.0.0rc6), `sweeps.numa_policy` (stored, never applied);
 `benchmarks` (0 rows — always UNION the run-derived slugs); `artifacts` (0 rows);
 `task_results.workload_type` / `num_turns` / `num_commands` (NULL everywhere);
 layers `emon` / `perfspect` (need external Intel binaries) and `l1_system`
@@ -1055,13 +1049,12 @@ extra, unmeasured crossover). **Render "no data", not zero, and never compute a 
 or total from these without checking a sample count.**
 
 **PLANNED — does not exist. Feature-detect, never assume.**
-ULID `run_id`s and `runs.run_label` (`STORAGE_UNIFICATION_PLAN.md` §1) — so
+ULID `run_id`s and `runs.run_label` (§8.2) — so
 `ORDER BY run_id` is not chronological; soft-delete tombstones
 `runs.deleted_at` / `reason` / `status='deleted'` (§3) — `delete_run` is a hard
 delete; `measurements.node_id` and `measurements.kind` as **columns** (lines 59–60)
 — they exist only as payload keys; JSON1 expression indexes (line 246); any SQL VIEW
-in the database; the `sweeps`/`sweep_points` widening in
-an internal scaling-visualization plan; a Postgres backend, the `tar.zst`
+in the database; the `sweeps`/`sweep_points` widening (§8.2); the `tar.zst`
 export/import bundle, an `ArtifactStore` local|s3 shim, `agentsysperf serve` /
 `migrate` subcommands, a retention/compaction policy; `runs.code_git_sha`,
 `dataset_version`, `replay_fixture_hash`, `env_capture`.
@@ -1288,7 +1281,7 @@ always do.
 *Verified:* executes on the live DB and is **not** empty — as of 2026-07-30 it
 returns 3 rows, all from the one terminal-bench run that goes through the agent
 loop: `agent_step` (1 span), `llm_call` (30 spans, `llm_tokens_in=440393`,
-`llm_cost_usd=0.61696`, `model_ids='bedrock/us.anthropic.claude-haiku-4-5-…'`) and
+`llm_cost_usd=0.61696`, `model_ids='openai/<model>'`) and
 `tool_call` (21 spans, token/cost columns NULL rather than 0). Every CLI/synthetic
 run still contributes zero rows, so a page must still degrade gracefully per run.
 
@@ -1388,8 +1381,9 @@ point of the view: without it, "average CPU" silently means a different thing pe
 layer, and an `ipc` mean silently blends two different instruments.
 `duration_s_effective` reconciles the `l1` microseconds column with the
 `l1_system`/`l3` seconds payload key. `payload_json` is retained verbatim — it is the
-source of truth and the only access path to the ~53 perfspect keys (frequency, power,
-per-instruction MPIs, NUMA/LLC bandwidth; **no** TMA keys reach the store, §3.3).
+source of truth and the only access path to the 115 perfspect keys (core/uncore
+frequency, per-instruction MPIs, NUMA/LLC bandwidth, and the `tma_*(pct)` hierarchy on
+the newer rows; **no power or energy key exists on any row**, §3.3).
 `emon` rows carry a `csv_path` and nothing numeric, so exclude them from any
 layer-agnostic aggregate. **Always filter by layer before averaging; order within a
 run by `seq`.**
@@ -1677,7 +1671,9 @@ Percentile and extremum columns are deliberately `MAX`/`MIN`, never `AVG`, becau
 averaging a p95 or a peak across replicates is invalid. `runqueue_per_vcpu` is the
 saturation signal (≫ 1 = oversubscribed). Three integrity counters exist because the
 sweep tier has three documented defects: `cells_p95_latency_zero` (p95 persisted as
-0.0), `cells_missing_run_row` (no FK on `sweep_points.run_id`), and
+0.0: every `sweep run` cell before 2.0.0rc6, which read an `agent_execution.duration_s`
+Harbor 0.21 does not write; from 2.0.0rc6 a cell stores the p95 of its agent windows,
+or NULL when none has one), `cells_missing_run_row` (no FK on `sweep_points.run_id`), and
 `cells_completed_trials_null` (NULL ≠ 0). **Cross-sweep comparison additionally
 requires equal `vcpu_basis`, `vcpu_basis_kind` and `numa_policy`** — and note
 `numa_policy` is currently stored but not applied.
@@ -1901,7 +1897,13 @@ render empty rather than erroring. A new consumer should read the store exclusiv
 
 **Provenance obligations before publishing a number.** Surface
 `sweeps.metadata.data_source` — `'synthetic'` means **modeled** dry-run points.
-Surface `cells_p95_latency_zero` and treat `concurrency` as requested, not achieved.
+Surface `cells_p95_latency_zero` and treat `concurrency` as requested, not achieved:
+since 2.0.0rc1 `sweep_points.metadata.achieved_concurrency_peak` is the most trials a
+`sweep run` cell had open and `agent_concurrency_peak` the most agents it ran at once,
+and `concurrency_shortfall` how far below the request it stayed. Before 2.0.0rc6 the
+shortfall came from the trial peak alone, which counts trials waiting for their
+environment, so it read 0 for a cell that ran at most 131 agents of 192; from 2.0.0rc6
+it comes from the lower of the two peaks.
 Treat `sweeps.numa_policy` as unenforced. `runs.agentsysperf_version` and
 `result_digest` are NULL on every real run, so **no shipped run is currently
 reproducible-by-record** — say so rather than omitting the field.
@@ -1919,59 +1921,58 @@ reproducible-by-record** — say so rather than omitting the field.
 |---|---|---|
 | **Dead column defaults on `runs`.** `total_tasks` and `passed_tasks` declare `DEFAULT 0` that can never fire, because `store_run_metadata` always binds an explicit NULL. (`hardware_sku`'s fabricated default was removed by migration 0008.) | A consumer reading the DDL expects `0`; it gets NULL. Do not treat NULL as zero — see §7.6. | `schema.sql`, `store_run_metadata` |
 | **Migration runner is not atomic across the FK gate, and its error message lies.** Commit happens before `foreign_key_check`. | A failed migration can leave the DB versioned as successful with bad data while telling the operator the opposite; the next open skips it. | `_run_migrations` |
-| **Migration numbering has no collision detection.** `0007` has two file claimants (committed `0007_rename_agentsysperf_version.sql` vs PR #5's `0007_agent_side_metric.sql`), plus a third unnumbered proposal. | `sorted()` applies whichever sorts first and silently skips the other. Reproduced with PR #5's files in place: an **existing** v7 DB fails to OPEN — `RuntimeError: Migration 0008_rename_agentperf_version_column.sql failed (DB left at version 7): no such column: "agentperf_version"` — while a **fresh** DB lands at v8 with the right shape. Same migration set, opposite outcomes. | main, PR #5 (`0007` + `0008`) |
+| **The migration runner does not detect a numbering collision.** Two files sharing a number: `sorted()` applies whichever sorts first and silently skips the other. | Caught before shipping by `test_migration_numbering.py`, not at run time; a migration added outside that test's reach (a fork's own) can still be skipped. | `_run_migrations` |
 | **`_create_fallback_schema` creates only `runs`, `task_results`, `analyzer_verdicts`, `spans`** — five of the nine tables are absent from it. | `measurements`/`benchmarks`/`artifacts` are recovered only because migrations 0002/0004/0006 then run on top; `sweeps` and `sweep_points` appear in **no** migration and are therefore *permanently* absent on a fallback DB. Reproduced by moving `schema.sql` aside: `delete_run('r1')` logs *delete_run failed for r1: no such table: sweep_points*, returns 0, and leaves the row. Every sweep read/write also fails. | `sqlite_store.py` |
 | **`schema.sql` is now a misleading document of the effective schema.** Its `task_results`/`analyzer_verdicts` bodies were never updated after 0003/0005/0007. | Reading it shows a global `task_id` PK, no `logical_task_key`, no verdict UNIQUE, no cascade FKs. Three sources of truth that only agree after the runner finishes. | `schema.sql` |
-| **`store_spans` silently drops 12 StepTrace fields**, including `routing_reason` and `kv_cache_hit`, while both sides claim `schema_version '0.3'`. | Persisting spans is lossy with no error and no warning; the "byte-compatible with AgentOptimizer v0.3" claim does not survive a round-trip. | `store_spans` |
+| **`store_spans` silently drops 12 StepTrace fields**, including `routing_reason` and `kv_cache_hit`, while both sides claim `schema_version '0.3'`. | Persisting spans is lossy with no error and no warning; the "byte-compatible with the external trace schema v0.3" claim does not survive a round-trip. | `store_spans` |
 | **`spans` upsert omits `schema_version` from its `DO UPDATE SET` list** (16 of the 17 non-key columns are updated). | Re-storing a span from a newer StepTrace overwrites every value but keeps the old version tag. | `store_spans` |
 | **`analyzer_verdicts`' `'unknown'` sentinel collides under the 0005 UNIQUE key.** | All run-level verdicts from one analyzer in one run upsert over each other; only the last survives. 0005 fixed duplication and introduced this loss; no test covers it. | `store_analysis_results` |
 | **`query_verdicts` decodes `evidence` unguarded**, and the enclosing `except sqlite3.Error` does not catch `JSONDecodeError`. | A malformed blob crashes a report or dashboard, unlike every other decode site in the store. | `query_verdicts` |
-| **`measurements` shipped shape diverges from its own design doc**: no `node_id`/`kind` columns, INTEGER not REAL for two metrics, plus a `seq` column and a UNIQUE constraint the doc never mentions. | Code written against the plan doc looks for `measurements.node_id` and finds nothing. | `STORAGE_UNIFICATION_PLAN.md` lines 53–68 vs `0002` |
+| **`measurements` shipped shape diverges from its own design doc**: no `node_id`/`kind` columns, INTEGER not REAL for two metrics, plus a `seq` column and a UNIQUE constraint the doc never mentions. | Code written against the design doc looks for `measurements.node_id` and finds nothing. | the design table vs `0002` |
 | **`measurements.layer` DDL comment omits `l1_system`**, which is a third of real rows, is `ScalingAnalyzer.input_layers`, and populates **zero** promoted columns. | Averaging `cpu_pct_mean` over a run silently sees only `l1` rows and none of the node-level data. | `0002` |
 | **Unit inconsistency across tables and within `payload`** (seconds vs microseconds, KB vs MB, `duration_us` vs `duration_s` by layer). | Silent 1e6 errors. | §7.6 |
-| **Five unrelated "version" concepts** (`measurements.schema_version` `'0.4'`, `spans.schema_version` `'0.3'`, `user_version` 7, `runs.agentsysperf_version`, `benchmarks.version`). | A consumer checking "schema_version" must know which table it came from. | — |
+| **Five unrelated "version" concepts** (`measurements.schema_version` `'0.4'`, `spans.schema_version` `'0.3'`, `user_version` (14 at this release), `runs.agentsysperf_version`, `benchmarks.version`). | A consumer checking "schema_version" must know which table it came from. | — |
 | **Commit-discipline split**: six writers honour `persist_run`'s transaction, six bypass it with direct `conn.commit()`. | Latent today; adding such a call inside `persist_run` would break atomicity with no test catching it. | §6 |
-| **`benchmarks.benchmark_id` is not an FK target, and the plan doc says it is.** | `SELECT FROM benchmarks` returns nothing while every run carries a slug; `delete_benchmark` is app-level. | `STORAGE_UNIFICATION_PLAN.md` line 85 vs `0004` |
+| **`benchmarks.benchmark_id` is not an FK target, and the storage design says it is.** | `SELECT FROM benchmarks` returns nothing while every run carries a slug; `delete_benchmark` is app-level. | the design table vs `0004` |
 | **`sweep_points.run_id` has no FK at all**, and the sweep_id/run_id namespace is overloaded three ways. | A point can reference a nonexistent run silently; any naive run count includes synthetic placeholders. | §4 |
 | **`artifacts.created_at` and `metadata` are unwritable** (hardcoded 0 and NULL), and 3 of the 4 documented `kind` values are never written. | 0006's stated purpose — never globbing `/tmp` — is unrealized for scaling plots and analysis reports, which `demo_app` still discovers by glob. | `store_artifact` |
 | **Read-only stores never migrate, silently.** | A viewer on a stale file sees the old shape with no error and no warning. Feature-detect. | §6, §7.2 |
-| **`sweep_points.p95_trial_latency_s` is persisted as 0.0 on every real sweep**, dropping `ScalingAnalyzer` confidence 0.8 → 0.6 and flat-lining the p95 trace while the knee verdict string stays identical. | Nobody notices. | internal UX assessment |
-| **`sweeps.numa_policy` is stored but never applied** — `socket_pinned` and `unpinned` sweeps ran byte-identical. | Any NUMA-labelled view is misleading; prior `socket_pinned` data must be invalidated before shipping a NUMA comparison. | internal scaling-viz review |
-| **Sweep density does not actually vary concurrency** (semaphore ceiling over `n_attempts × n_tasks`). | A "knee" derived from six copies of one operating point. | internal UX assessment |
+| **`sweep_points.p95_trial_latency_s` was persisted as 0.0 on every real sweep before 2.0.0rc6**, dropping `ScalingAnalyzer` confidence 0.8 → 0.6 and flat-lining the p95 trace while the knee verdict string stays identical. Fixed in 2.0.0rc6: the sweep read an `agent_execution.duration_s` that Harbor 0.21 does not write, and now takes each trial's agent window. | On an older sweep, nobody notices; `cells_p95_latency_zero` counts its cells. | `sweep/harbor_sweep.py` |
+| **`sweeps.numa_policy` is stored but never applied** — `socket_pinned` and `unpinned` sweeps ran byte-identical. | Any NUMA-labelled view is misleading; prior `socket_pinned` data must be invalidated before shipping a NUMA comparison. | `sweep/harbor_sweep.py` |
+| **Sweeps that `sweep run` stored before 2.0.0rc1 did not vary concurrency** (semaphore ceiling over `n_attempts × n_tasks`, with a default of `-k 1` over 10 tasks). Fixed in 2.0.0rc1: each cell's attempts are sized to its concurrency, and a cell with fewer trials than its concurrency is refused. | On an older sweep, a "knee" derived from six copies of one operating point; such points carry no `metadata.trials_planned`. | `sweep/harbor_sweep.py` |
 | **Minor.** DuckDB `export_parquet` f-string-interpolates the table name and output path into SQL with no allowlist. `store_spans` logs `len(list(spans))` after iterating (a generator reads 0). `get_artifact_path` orders DESC while `list_artifacts` orders ASC. `schema.sql`'s header still says "AgentPerf". `get_run` returns None for both "no such run" and "query failed". `sweeps.benchmark` is named inconsistently and has no FK. `PRAGMA journal_mode=WAL` on a read-only handle succeeds as a no-op, so it is not a writability probe (only a mode *change* errors, with `disk I/O error`). `PRAGMA query_only=1` blocks `CREATE TEMP VIEW`, so the §7.3 views must be installed before it is set (§7.2). `duckdb_analytics.ipc_by_benchmark`'s `avg(cache_miss_pct)` is silently `l3`-only while its `ipc` gate admits perfspect rows too. `README.md` line 19 lists 8 table names, omitting `sweep_points`. | | — |
 
 ### 8.2 PLANNED — not shipped
 
 | Item | Status | Source |
 |---|---|---|
-| ULID `run_id`s + `runs.run_label` | **PLANNED.** Shipped ids are `{benchmark}_{stamp}` or `run-{uuid8}`, so `ORDER BY run_id` is not chronological. | `STORAGE_UNIFICATION_PLAN.md` §1 |
-| Soft-delete tombstones (`status='deleted'`, `deleted_at`, `reason`, retained `result_digest`) | **PLANNED.** Hard delete + cascade shipped; the withdrawn-result half depends on a deferred leaderboard. | §3 |
-| `measurements.node_id` / `kind` as columns | **PLANNED / superseded.** They live only as payload keys. | lines 59–60 |
-| JSON1 expression indexes over `payload` | **PLANNED.** Zero exist; unpromoted-key filters are full scans. | line 246 |
-| Postgres backend as an entry-point plugin | **SEAM ONLY, deliberately.** Any non-`sqlite` scheme raises `NotImplementedError`. Trigger-gated. | §4/§8, `STORAGE_IMPLEMENTATION_PLAN.md` P4 |
-| `tar.zst` export/import bundle with manifest + digest validation | **PARTIAL.** Parquet export shipped; the bundle format, manifest and validating `import` did not. | §8 |
-| `ArtifactStore` (local \| s3) mini-protocol | **PLANNED (later tier).** The `artifacts` table shipped; the pluggable backend did not. | §8 |
-| `sweeps`/`sweep_points` widening (cpu_vendor, microarch, logical_cpus, numa_nodes, price_usd_per_hr, node_label, engine, numa_topology; placement/phase_mix) | **PLANNED.** Needs renumbering off `0007`. | internal scaling-viz review |
-| `sweep_points` written from the new concurrency path | **PLANNED, 2.0 d, self-labelled unverified.** The table's shape is a de-facto stable contract as long as the replacement keeps writing here. | internal UX assessment |
-| Run env-provenance capture (kernel, microcode, governor, `perf_event_paranoid`, hugepages, dep-lock digest, git SHA) wired into run metadata | **PLANNED, v1-blocking.** The provenance *columns* exist (0004) but are not populated from the detected environment. | internal release plan §4 |
-| `agentsysperf serve` / `migrate` subcommands | **NOT SHIPPED.** Migration ships as `scripts/migrate_to_unified_store.py`. | `STORAGE_IMPLEMENTATION_PLAN.md` P9 |
-| `agentsysperf results save` / `compare` + the `results/{onprem,cloud}/…` tree with mandatory `platform.json` | **PLANNED, unstarted.** | internal results-directory plan |
-| Store-only flip (`start.sh`/exporter driven from the store, DAL fallbacks removed) | **NOT SHIPPED, by design and by gate** — gated on `verify_backfill_parity.py`. The legacy JSON/`/tmp` read paths remain as a verbatim fallback. | `STORAGE_IMPLEMENTATION_PLAN.md` P7/P10 |
-| Retention / compaction policy; the hot/cold cutline | **OPEN QUESTION**, never decided. | §8b "Caveats / open" |
-| Measured DuckDB-vs-SQLite crossover on real data | **NOT DONE.** The ~10–15k-row figure is asserted, never measured; the plan itself rates the claim medium confidence. | §8b Caveats |
-| OTel emission from `track_span` (gen_ai.* + cost + run_id) → Langfuse + Tempo | **PLANNED.** Phases 0–2 done; Phase 3 unshipped. `gen_ai.*` is experimental and OTel defines no cost attribute. | internal trace-analytics plan |
-| L2 flame graphs | **NO-GO as specified, deferred.** Three independently fatal reasons. | `phase_metrics_and_L2_plan.md` Feature B |
-| L4 (scheduler/SMT/GIL), L5 (socket/uncore via intel_pcm) measurement layers | L4 **PLANNED**; L5 **externally blocked** on Intel PMU event codes for EMR. Do not expect an uncore layer. | `measurement_layers.md` |
-| NetworkTelemetry (Protocol 6), Recommender (Protocol 7), public HTML report / MLPerf-style leaderboard, CSV + OTEL-JSON export | **DEFERRED post-v1.0.** No storage tables specified. | internal release plan §6 |
+| ULID `run_id`s + `runs.run_label` | **PLANNED.** Shipped ids are `{benchmark}_{stamp}` or `run-{uuid8}`, so `ORDER BY run_id` is not chronological. | the storage design |
+| Soft-delete tombstones (`status='deleted'`, `deleted_at`, `reason`, retained `result_digest`) | **PLANNED.** Hard delete + cascade shipped; the withdrawn-result half depends on a deferred leaderboard. | the storage design |
+| `measurements.node_id` / `kind` as columns | **PLANNED / superseded.** They live only as payload keys. | the storage design |
+| JSON1 expression indexes over `payload` | **PLANNED.** Zero exist; unpromoted-key filters are full scans. | the storage design |
+| Postgres backend | **SHIPPED.** `PostgresResultStore`, selected by a `postgresql://` DSN; SQLite stays the zero-config default (§1, §6; `docs/CONFIGURATION.md`). | `src/agentsysperf/storage/postgres_store.py` |
+| `tar.zst` export/import bundle with manifest + digest validation | **PARTIAL.** Parquet export shipped; the bundle format, manifest and validating `import` did not. | the storage design |
+| `ArtifactStore` (local \| s3) mini-protocol | **PLANNED (later tier).** The `artifacts` table shipped; the pluggable backend did not. | the storage design |
+| `sweeps`/`sweep_points` widening (cpu_vendor, microarch, logical_cpus, numa_nodes, price_usd_per_hr, node_label, engine, numa_topology; placement/phase_mix) | **PLANNED.** Needs a new migration. | not started |
+| `sweep_points` written from the new concurrency path | **PLANNED, unverified.** The table's shape is a de-facto stable contract as long as the replacement keeps writing here. | not started |
+| Run env-provenance capture (kernel, microcode, governor, `perf_event_paranoid`, hugepages, dep-lock digest, git SHA) wired into run metadata | **SHIPPED as `runs.metadata.environment`** (governor across policies, turbo and its source, SMT, kernel, microcode, mitigations, cpuset); the dedicated columns of 0004 are not populated from it. | `run_driver.py` |
+| `agentsysperf serve` / `migrate` subcommands | **NOT SHIPPED.** Migration ships as `scripts/migrate_to_unified_store.py`. | the storage design |
+| `agentsysperf results save` / `compare` + the `results/{onprem,cloud}/…` tree with mandatory `platform.json` | **PLANNED, unstarted.** | not started |
+| Store-only flip (`start.sh`/exporter driven from the store, DAL fallbacks removed) | **NOT SHIPPED, by design and by gate** — gated on `verify_backfill_parity.py`. The legacy JSON/`/tmp` read paths remain as a verbatim fallback. | the storage design |
+| Retention / compaction policy; the hot/cold cutline | **OPEN QUESTION**, never decided. | the storage design |
+| Measured DuckDB-vs-SQLite crossover on real data | **NOT DONE.** The ~10–15k-row figure is asserted, never measured; the storage design itself rates the claim medium confidence. | the storage design |
+| OTel emission from `track_span` (gen_ai.* + cost + run_id) → Langfuse + Tempo | **PLANNED.** Not finished. `gen_ai.*` is experimental and OTel defines no cost attribute. | `src/agentsysperf/trace/` |
+| L2 flame graphs | **NO-GO as specified, deferred.** Three independently fatal reasons. | not started |
+| Scheduler/SMT/GIL and socket-level uncore measurement layers | **NOT SHIPPED.** No shipped layer collects uncore counters; do not expect one. | `measurement_layers.md` |
+| A request-scoped NetworkTelemetry protocol, a Recommender protocol, a public HTML report / leaderboard, CSV + OTEL-JSON export | **DEFERRED.** No storage tables specified. | not started |
 
 ### 8.3 The standing rule
 
-> "Never infer a column from a planning doc — planning docs describe intent and
-> frequently diverge from what shipped. When a doc and the code disagree, **the code
-> wins** and you flag the drift explicitly."
-> — `.claude/agents/database-expert.md`
+Never infer a column from a planning document: plans describe intent and frequently
+diverge from what shipped. When a document and the code disagree, **the code wins**, and
+the drift is flagged explicitly rather than papered over.
 
 That rule produced §8.1. Apply it to this document too: before depending on anything
-here, re-verify against `src/storage/schema.sql` plus
-`src/storage/migrations/*.sql`, and treat `PRAGMA user_version` as
+here, re-verify against `src/agentsysperf/storage/schema.sql` plus
+`src/agentsysperf/storage/migrations/*.sql`, and treat `PRAGMA user_version` as
 necessary but not sufficient (§5).

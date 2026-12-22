@@ -1,0 +1,49 @@
+{
+ "scope": "synthetic",
+ "note": "Every file in this directory is invented test data. No server was scraped: the metric families, label shapes and histogram bucket bounds follow what vLLM (GPU and CPU builds) and the NVIDIA DCGM exporter expose, and the values are chosen so the parser and window maths have realistic input. Namespace, pod and model names are placeholders.",
+ "method": "generated; sha256 pinned so an edit to a fixture is deliberate (test_exposition.py)",
+ "files": [
+  {
+   "file": "vllm_gpu_synthetic.metrics.txt",
+   "sha256": "3bf833d5cabf29e7c87ee779f4488cea46af1e545d70cfa037e96d8dd819532e",
+   "what": "synthetic vLLM GPU server: one chat model, prefix cache hot (token hit share 0.89625)",
+   "label": "synthetic"
+  },
+  {
+   "file": "vllm_cpu_a_synthetic.metrics.txt",
+   "sha256": "bd3b41c1a73972fd92226f719c4eace3b866a7882df5099b05c9e767d7e64649",
+   "what": "synthetic vLLM-CPU server: one coder model, prefix cache hot (block hit share 0.85), kv_cache_size_tokens not reported",
+   "label": "synthetic"
+  },
+  {
+   "file": "vllm_cpu_b_synthetic.metrics.txt",
+   "sha256": "072287d9600d99fb04af884aeb9a8d44827eabf2e4a18b605c665aa63b991c86",
+   "what": "synthetic vLLM-CPU server with no traffic since start: every counter 0, every histogram empty",
+   "label": "synthetic"
+  },
+  {
+   "file": "embed_cpu_synthetic.metrics.txt",
+   "sha256": "0ba2ee4f7dedae974dd77b27704f5bc063c9ba374862f9df53c716c28eb5b0ff",
+   "what": "synthetic vLLM-CPU embedding server (pooling model): prompt tokens only",
+   "label": "synthetic"
+  },
+  {
+   "file": "rerank_cpu_synthetic.metrics.txt",
+   "sha256": "a2b8df4e72338e842d6b7fe3d9d5761f983a2124359610a0780b1195fe9b1f89",
+   "what": "synthetic vLLM-CPU reranker server (pooling model): prompt tokens only",
+   "label": "synthetic"
+  },
+  {
+   "file": "dcgm_synthetic.metrics.txt",
+   "sha256": "b4ad6df136efaca3104a0957480e4d5d41076873840a2a9f3f9ac3a55860981d",
+   "what": "synthetic DCGM exporter on one 8-GPU node: GPUs 2-5 in pod serving/vllm-0, 6-7 in serving/vllm-1, 0-1 unassigned",
+   "label": "synthetic"
+  },
+  {
+   "file": "derived_vllm_counters.json",
+   "sha256": "f7d85d94eae78e18c5bd53b9543b9adf5087e8116aa295698437adeceefb4520",
+   "what": "hit shares and histogram means recomputed from vllm_gpu_synthetic and vllm_cpu_a_synthetic by plain arithmetic over the text, independently of scrape.py; the window tests compare against it",
+   "label": "synthetic"
+  }
+ ]
+}

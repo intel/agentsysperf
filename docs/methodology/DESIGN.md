@@ -1,6 +1,23 @@
 # AgentSysPerf — Design Proposal
 
-**Status:** Draft proposal, not yet implemented
+> **Read this as the design rationale, not as documentation of the shipped tool.**
+> This is the original proposal, kept because the *reasoning* is still what the
+> suite is built on — the integrity principles (§9), the metric taxonomy (§6),
+> and the "measured, not assumed" doctrine are load-bearing today and are cited
+> from live code. What has **not** aged well is anything describing the surface:
+> the CLI in §11 was never built as written (`agentsysperf profile` does not
+> exist; the shipped commands are `run`, `run-streams`, `analyze`, `analytics`,
+> `report`, `export`, `list`, `preflight`, plus the `db`/`sweep`/`benchmarks`/
+> `measurements`/`profiles`/`analyzers`/`telemetry`/`agents` groups), and the phased
+> roadmap in §13 is not the plan that was followed. For what actually exists and
+> runs, read `README.md` and `agentsysperf --help`; for what is still ahead,
+> the *Known limitations* section of the README and `ENGINES.md` §8.
+>
+> The previous banner here said "Draft proposal, not yet implemented." That was
+> true when written and false for a long time before this line replaced it — the
+> suite has a working CLI and a test suite — and it was the first thing a reader
+> following README's methodology pointer saw.
+
 **Inspired by:** [AIPerf](https://github.com/ai-dynamo/aiperf) (single-endpoint LLM benchmarking)
 **Goal:** Open-source benchmark suite for **end-to-end agentic AI stacks** with pluggable entities
 
@@ -30,7 +47,7 @@ A "fast model" doesn't make a fast agent. A 50ms TTFT means nothing if the agent
 Real questions teams ask that AIPerf cannot answer:
 
 - "How does swapping LangGraph for AutoGen affect end-to-end task latency?"
-- "Does our node-local scheduler (the design from earlier) actually beat a centralized gateway at p99?"
+- "Does a node-local scheduler actually beat a centralized gateway at p99?"
 - "What's the cost-per-task on Xeon-AP vs. GPU for this workflow?"
 - "How does our routing accuracy change if we replace the rule-based classifier with a 1B SLM?"
 - "What's the KV cache hit rate across multi-turn conversations in this stack?"
@@ -122,7 +139,7 @@ AIPerf already proved this works. The separation gives us:
 Each pluggable entity is a Python ABC. Implementations register via entry points in `pyproject.toml` (same pattern AIPerf uses).
 
 ```python
-# src/plugins/agent_framework.py
+# agentsysperf/plugins/agent_framework.py
 
 class AgentFrameworkPlugin(ABC):
     """Adapter for an agent runtime. Submits one task; collects the trace."""
@@ -142,7 +159,7 @@ class AgentFrameworkPlugin(ABC):
 ```
 
 ```python
-# src/plugins/gateway.py
+# agentsysperf/plugins/gateway.py
 
 class GatewayPlugin(ABC):
     """Adapter for the AI gateway under test."""
@@ -157,7 +174,7 @@ class GatewayPlugin(ABC):
 ```
 
 ```python
-# src/plugins/inference_backend.py
+# agentsysperf/plugins/inference_backend.py
 
 class InferenceBackendPlugin(ABC):
     """Adapter for inference workers (vLLM, TGI, Triton, etc.)."""
@@ -172,7 +189,7 @@ class InferenceBackendPlugin(ABC):
 ```
 
 ```python
-# src/plugins/workload.py
+# agentsysperf/plugins/workload.py
 
 class WorkloadPlugin(ABC):
     """Generates agentic tasks. Synthetic, trace-replay, or YAML."""
@@ -183,7 +200,7 @@ class WorkloadPlugin(ABC):
 ```
 
 ```python
-# src/plugins/quality_judge.py
+# agentsysperf/plugins/quality_judge.py
 
 class QualityJudgePlugin(ABC):
     """Evaluates whether a task was completed correctly."""
@@ -526,7 +543,7 @@ Phase 1 ships with reference adapters for the most common stacks:
 | Entity | Reference plugins |
 |--------|-------------------|
 | Agent framework | LangGraph, AutoGen, CrewAI, LlamaIndex agents, raw OpenAI-style chat loop |
-| Gateway | Envoy (the config from earlier work), LiteLLM proxy, Kong AI Gateway, "no gateway" passthrough |
+| Gateway | Envoy, LiteLLM proxy, Kong AI Gateway, "no gateway" passthrough |
 | Routing strategy | single_pool, round_robin, random, least_loaded, power_of_two, kv_affinity, model_based, slo_aware, wss, semantic_slm, hybrid (`routing_strategies.py`) |
 | Optimization profile | base, amx_only, amx_onednn, amx_numa_hugepages, openvino_xeon, full_xeon (`optimization_profiles.py`) |
 | Inference backend | vLLM, TGI, Triton, Ollama, **AIPerf-compatible** mock |
@@ -534,12 +551,19 @@ Phase 1 ships with reference adapters for the most common stacks:
 | Classifier | Rule-based (regex + size), 1B SLM (Granite-Micro), Llama-Guard for safety |
 | Memory store | Redis, in-memory dict, SQLite |
 | Hardware telemetry | Prometheus scraper, `dcgmi` for GPUs, `pcm` for Intel CPUs, `perf` (also the optimization-engagement verifier) |
-| Quality judge | LLM-as-judge (GPT-4o, Claude), regex matcher, deterministic check, human queue |
+| Quality judge | LLM-as-judge (a frontier model), regex matcher, deterministic check, human queue |
 | Workload | terminal_bench, legal_review, rag_qa, code_agent, customer_support, research, mixed_realistic, trace-replay |
 
 ---
 
 ## 11. CLI & Usage
+
+> **None of this section is the shipped CLI.** It is a proposed surface that was
+> never built: there is no `agentsysperf profile`, no `--agent-framework`, no
+> `--gateway`. Do not copy a command out of this section — run
+> `agentsysperf --help`, or see README's Quick Start. Kept for the *shape* of the
+> argument (one invocation naming every plane of the stack), which the real
+> `run` command reaches differently.
 
 Mirror AIPerf's CLI style for familiarity.
 

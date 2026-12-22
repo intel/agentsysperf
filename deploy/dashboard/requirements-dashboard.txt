@@ -1,0 +1,32 @@
+# Runtime dependencies for the containerized DASHBOARD image (streamlit run
+# multinode_demo.py).
+#
+# This is the DRIVER's curated set PLUS the four libraries the dashboard imports
+# and the driver deliberately dropped. It is its own file, not a pyproject extra,
+# for the same reason requirements-driver.txt is: which deps a *deployment* needs
+# is a property of the deployment, not of the package. pyproject's [dashboard]
+# extra (streamlit + plotly) is close but not enough — it assumes the full core
+# `dependencies`, which carry the analysis and deck-generation set the image does
+# not need (scikit-learn, matplotlib, seaborn, python-pptx, pyarrow).
+#
+# WHY REUSE THE DRIVER FILE: the dashboard imports a wide slice of the package
+# (agentsysperf.{platform,preflight,protocols,storage.sqlite_store,analyzers.*,
+# multinode.*,dashboard.*,dashboard_data,benchmarks.vllm_inference}). The driver
+# file is exactly "core minus the heavy analysis/ML set, plus the three undeclared
+# runtime deps" — the same import surface these modules resolve against, and
+# already torch-free. Referencing it (rather than copy-pasting) keeps one source of
+# truth: a widened harbor pin or a new undeclared dep fixed once serves both images.
+-r requirements-driver.txt
+
+# --- dashboard-only additions the driver image omits ---
+# Top-level imports in multinode_demo.py: `import streamlit as st`, `import
+# plotly.graph_objects as go`; the agentsysperf.dashboard.* views import both too.
+streamlit>=1.40.0
+plotly>=5.24.0
+# Lazily but pervasively imported (`import pandas as pd`) across the result-table
+# views. The driver dropped pandas as read-side; the dashboard IS the read side.
+pandas>=2.0.0
+# The Langfuse "Recent Traces" panel does `import requests` to hit the Langfuse
+# public API. Guarded by try/except, so its absence only blanks that one panel —
+# declared here so the panel actually works rather than silently degrading.
+requests>=2.32.0

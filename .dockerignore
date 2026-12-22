@@ -1,0 +1,34 @@
+# Keep the driver build context small and free of things that must never ship.
+#
+# Without this the context is gigabytes: .venv alone is large, harness/results/ holds
+# run output, and docs/ carries generated .pptx binaries. buildkit sends
+# the whole context to the daemon before the first layer runs, so exclusions here are
+# build *time*, not just image size.
+
+# Never ship, and never send: measurement output from local runs.
+harness/results/
+
+# Host-specific virtualenvs — the image installs its own dependencies.
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+
+# Large or irrelevant to a runtime image.
+docs/
+experiments/
+monitoring/
+runs/
+.git/
+*.pptx
+*.docx
+*.xlsx
+*.cast
+*.gif
+
+# Local scratch and secrets that must not enter a layer.
+.env
+*.pid
+*.log
+.pytest_cache/
+.ruff_cache/

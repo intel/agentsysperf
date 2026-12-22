@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import textwrap
 
-from src.protocols import (
+from agentsysperf.protocols import (
     discover_hardware_telemetry,
     discover_optimization_profiles,
 )

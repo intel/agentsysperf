@@ -13,13 +13,15 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import sqlite3
 import statistics
 import subprocess
 import time
 from pathlib import Path
 
-from src.default_tasks import load_default_task_text
+from agentsysperf.home import store_dsn
+from agentsysperf.storage import open_store
+
+from agentsysperf.default_tasks import load_default_task_text
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -64,7 +66,8 @@ def main() -> int:
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--run-id-prefix", default=f"task_sized_{int(time.time())}")
     parser.add_argument(
-        "--db", type=Path, default=Path.home() / ".agentsysperf" / "results.db"
+        "--store-dsn", default=None,
+        help="Result-store DSN (default: $AGENTSYSPERF_STORE_DSN/_URL)",
     )
     parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -91,6 +94,7 @@ def main() -> int:
     rows = []
     failed = False
     executable = "agentsysperf"
+    store = open_store(args.store_dsn or store_dsn())
     for slots in slot_values:
         run_id = f"{args.run_id_prefix}_s{slots}"
         command = [
@@ -134,17 +138,18 @@ def main() -> int:
             )
         sweep_wall_clock_s = time.monotonic() - started
 
-        with sqlite3.connect(args.db) as connection:
-            task_rows = connection.execute(
-                "SELECT duration_s, elapsed_s, passed FROM task_results "
-                "WHERE run_id LIKE ? AND duration_s IS NOT NULL",
-                (f"{run_id}_%",),
-            ).fetchall()
-        durations = sorted(float(duration) for duration, _, _ in task_rows)
+        ph = "?" if store.name == "sqlite" else "%s"  # sqlite3 / psycopg paramstyle
+        task_rows = store._get_connection().execute(
+            # {ph} is the paramstyle placeholder; the run_id pattern is bound
+            "SELECT duration_s, elapsed_s, passed FROM task_results "  # nosec B608
+            f"WHERE run_id LIKE {ph} AND duration_s IS NOT NULL",
+            (f"{run_id}_%",),
+        ).fetchall()
+        durations = sorted(float(r["duration_s"]) for r in task_rows)
         agent_elapsed_values = sorted(
-            float(agent_elapsed)
-            for _, agent_elapsed, _ in task_rows
-            if agent_elapsed is not None and agent_elapsed >= 0
+            float(r["elapsed_s"])
+            for r in task_rows
+            if r["elapsed_s"] is not None and r["elapsed_s"] >= 0
         )
         p50, p95, p99 = _percentiles(durations)
         execution_p50, execution_p95, execution_p99 = _percentiles(agent_elapsed_values)
@@ -154,7 +159,7 @@ def main() -> int:
                 "exit_code": completed.returncode,
                 "task_runs": len(durations),
                 "agent_elapsed_task_runs": len(agent_elapsed_values),
-                "passed": sum(bool(passed) for _, _, passed in task_rows),
+                "passed": sum(bool(r["passed"]) for r in task_rows),
                 "sweep_wall_clock_s": round(sweep_wall_clock_s, 3),
                 "throughput_tasks_per_s": round(len(durations) / sweep_wall_clock_s, 5)
                 if sweep_wall_clock_s

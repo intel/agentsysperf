@@ -6,11 +6,11 @@
 #
 #============================ end_copyright_notice =============================
 
-"""Complete workflow: synthetic data → SQLite storage → PowerPoint report.
+"""Complete workflow: synthetic data → result store → PowerPoint report.
 
 This example demonstrates the full reporting pipeline:
 1. Create synthetic benchmark results (tasks + analyzer verdicts)
-2. Store results in SQLiteResultStore
+2. Store results in the result store
 3. Generate PowerPoint report with XeonPowerPointGenerator
 4. Show report summary
 
@@ -28,9 +28,10 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from src.protocols import AnalysisResult
-from src.reporting import XeonPowerPointGenerator
-from src.storage import SQLiteResultStore
+from agentsysperf.protocols import AnalysisResult
+from agentsysperf.home import store_dsn
+from agentsysperf.reporting import XeonPowerPointGenerator
+from agentsysperf.storage import open_store
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -229,13 +230,13 @@ def main() -> None:
     print(f"  ✓ Generated {len(analysis_results)} analyzer verdicts")
     print(f"  ✓ Run ID: {run_id}")
 
-    # Step 2: Store in SQLite
-    print("\n[2/4] Storing results in SQLite...")
+    # Step 2: Store in the result store
+    print("\n[2/4] Storing results in the result store...")
     output_dir = Path(f"{_TMP}/agentsysperf_scratch/reporting_demo")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    store = SQLiteResultStore(output_dir=output_dir)
-    print(f"  ✓ SQLite store created at: {store.db_path}")
+    store = open_store(store_dsn())
+    print(f"  ✓ result store opened at: {store.describe()}")
 
     # Store run metadata
     store.store_run_metadata(

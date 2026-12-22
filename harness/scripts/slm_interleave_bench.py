@@ -195,7 +195,7 @@ def run_test(label, task=None):
             lines = [l for l in f.readlines() if "tok/s" in l]
             if lines:
                 print(f"  SLM final: {lines[-1].strip()}")
-    except:
+    except (OSError, ValueError):  # the SLM summary line is optional
         pass
 
     print(f"  Done: {label}")

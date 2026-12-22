@@ -64,7 +64,7 @@ run_node() {
     # Wait for container
     echo "Waiting for container to start..."
     CONTAINER_ID=""
-    for i in $(seq 1 60); do
+    for _ in $(seq 1 60); do
         read -r CONTAINER_ID < <(harbor_container_ids "$TASK_PATH") || true
         if [ -n "$CONTAINER_ID" ]; then
             break

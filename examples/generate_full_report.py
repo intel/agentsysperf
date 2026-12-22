@@ -10,8 +10,8 @@
 """Generate comprehensive PowerPoint report using XeonPowerPointGenerator.
 
 Usage:
-    poetry run python examples/generate_full_report.py production_run \
-      --db-path /tmp/agentsysperf_tb2_production/agentsysperf_results.db \
+    python examples/generate_full_report.py production_run \
+      --store-dsn postgresql://.../agentsysperf \
       --output tb2_production_report.pptx
 """
 
@@ -21,30 +21,24 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.reporting.xeon_pptx import XeonPowerPointGenerator
-from src.storage.sqlite_store import SQLiteResultStore
+from agentsysperf.home import store_dsn
+from agentsysperf.reporting.xeon_pptx import XeonPowerPointGenerator
+from agentsysperf.storage import open_store
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", help="Run identifier from benchmark")
-    parser.add_argument("--db-path", required=True, help="Path to agentsysperf_results.db")
+    parser.add_argument("--store-dsn", default=None, help="Postgres store DSN (default: $AGENTSYSPERF_STORE_DSN)")
     parser.add_argument("--output", default="tb2_report.pptx", help="Output PowerPoint file")
     args = parser.parse_args()
 
-    db_path = Path(args.db_path)
-    if not db_path.exists():
-        print(f"ERROR: Database not found at {db_path}", file=sys.stderr)
-        return 1
-
     print(f"=== Generating Comprehensive Report ===")
     print(f"Run ID: {args.run_id}")
-    print(f"Database: {db_path}")
     print(f"Output: {args.output}\n")
 
-    # Initialize store (db_path is file, not directory)
-    db_dir = db_path.parent
-    store = SQLiteResultStore(output_dir=db_dir)
+    # Initialize store
+    store = open_store(args.store_dsn or store_dsn(), read_only=True)
 
     # Verify run exists
     tasks = store.query_tasks(args.run_id)

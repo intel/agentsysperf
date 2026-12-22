@@ -16,9 +16,9 @@ measurement capture.
 Requires: OPENAI_API_KEY in env.
 
 Usage:
-    poetry run python examples/run_terminal_bench_phase_b.py
-    poetry run python examples/run_terminal_bench_phase_b.py --tasks 1
-    poetry run python examples/run_terminal_bench_phase_b.py --model gpt-4o
+    python examples/run_terminal_bench_phase_b.py
+    python examples/run_terminal_bench_phase_b.py --tasks 1
+    python examples/run_terminal_bench_phase_b.py --model gpt-4o
 """
 
 from __future__ import annotations
@@ -29,11 +29,11 @@ import os
 import sys
 from pathlib import Path
 
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.dataset import generate_sample_tasks
-from src.protocols import discover_measurements
-from src.runner import RunContext, track_span
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.dataset import generate_sample_tasks
+from agentsysperf.protocols import discover_measurements
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

@@ -1,0 +1,24 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# A run-streams ladder against a LIVE model through the toolkit's GenAI gateway
+# (OPENAI_API_BASE and the non-admin key come from the toolkit contract). Same tasks
+# and placement knobs as streams-replay.yaml. A live rung includes the model's real
+# latency, so it is not comparable with a replay rung.
+#
+#   helm install rsl deploy/chart -n agent-sandbox-system -f deploy/chart/presets/streams-live.yaml \
+#     --set streams.model=openai/<a model id your gateway serves>
+toolkit:
+  enabled: true
+persistence:
+  mode: ephemeral
+run:
+  ttlSecondsAfterFinished: 86400
+streams:
+  enabled: true
+  replay: ""

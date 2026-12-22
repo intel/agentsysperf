@@ -57,7 +57,7 @@ run_on_node() {
     # Wait for the Docker container to appear
     echo "Waiting for container..."
     CONTAINER_ID=""
-    for i in $(seq 1 30); do
+    for _ in $(seq 1 30); do
         read -r CONTAINER_ID < <(harbor_container_ids "$TASK") || true
         if [ -n "$CONTAINER_ID" ]; then
             break
@@ -73,9 +73,6 @@ run_on_node() {
 
     echo "Container: $CONTAINER_ID"
 
-    # Get cgroup path
-    CGROUP_PATH=$(docker inspect "$CONTAINER_ID" --format '{{.State.Pid}}' 2>/dev/null)
-    DOCKER_CGROUP="system.slice/docker-${CONTAINER_ID}*.scope"
     # Get the full container ID for cgroup path
     FULL_ID=$(docker inspect "$CONTAINER_ID" --format '{{.Id}}')
     CGROUP="system.slice/docker-${FULL_ID}.scope"
@@ -83,6 +80,7 @@ run_on_node() {
     echo "Cgroup: $CGROUP"
 
     # Start perf stat on the container cgroup
+    # shellcheck disable=SC2024  # the redirect runs as the user on purpose: results stay user-owned
     sudo perf stat -a --cgroup "$CGROUP" \
         -e "$PERF_EVENTS" \
         -- sleep 300 \

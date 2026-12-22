@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "One run-streams run: CLI to summary",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "column_fit": "spread",
+    "viewBox": [1060, 960]
+  },
+  "participants": [
+    { "id": "cli", "type": "frontend", "label": "CLI", "sublabel": "run-streams" },
+    { "id": "orch", "type": "backend", "label": "Orchestrator", "sublabel": "parent process" },
+    { "id": "worker", "type": "backend", "label": "Slot worker", "sublabel": "mp.Process x N" },
+    { "id": "backend", "type": "backend", "label": "Backend", "sublabel": "Docker or Sandbox" },
+    { "id": "env", "type": "cloud", "label": "Task env", "sublabel": "pod or container" },
+    { "id": "meas", "type": "messagebus", "label": "RunContext", "sublabel": "measurement layers" },
+    { "id": "store", "type": "database", "label": "Result store", "sublabel": "SQLite or Postgres" },
+    { "id": "dash", "type": "frontend", "label": "Summary", "sublabel": "dashboard, summarize" }
+  ],
+  "segments": [
+    { "from": 150, "to": 330, "label": "Plan and admit" },
+    { "from": 346, "to": 700, "label": "Per queued task item" },
+    { "from": 716, "to": 860, "label": "Drain and report" }
+  ],
+  "messages": [
+    { "from": "cli", "to": "orch", "y": 180, "label": "RunConfig + slots", "variant": "emphasis" },
+    { "from": "orch", "to": "backend", "y": 222, "label": "capacity, preflight", "variant": "default" },
+    { "from": "backend", "to": "orch", "y": 264, "label": "CPUs, pool ready", "variant": "return" },
+    { "from": "orch", "to": "worker", "y": 306, "label": "spawn, fill Queues", "variant": "emphasis" },
+    { "from": "worker", "to": "meas", "y": 376, "label": "start, node lease", "variant": "default" },
+    { "from": "worker", "to": "backend", "y": 418, "label": "factory(task)", "variant": "default" },
+    { "from": "backend", "to": "env", "y": 460, "label": "CR or compose up", "variant": "emphasis" },
+    { "from": "worker", "to": "env", "y": 502, "label": "agent exec turns", "variant": "emphasis" },
+    { "from": "meas", "to": "env", "y": 544, "label": "cgroup, net reads", "variant": "dashed" },
+    { "from": "worker", "to": "store", "y": 586, "label": "persist_run x2", "variant": "emphasis" },
+    { "from": "worker", "to": "backend", "y": 628, "label": "cleanup(run_id)", "variant": "default" },
+    { "from": "worker", "to": "orch", "y": 670, "label": "result or fatal", "variant": "return" },
+    { "from": "orch", "to": "backend", "y": 746, "label": "final sweep", "variant": "default" },
+    { "from": "orch", "to": "cli", "y": 788, "label": "summary, exit code", "variant": "return" },
+    { "from": "dash", "to": "store", "y": 830, "label": "ladder_rows", "variant": "dashed" }
+  ],
+  "activations": [
+    { "participant": "orch", "from": 174, "to": 796, "type": "backend" },
+    { "participant": "backend", "from": 216, "to": 272, "type": "backend" },
+    { "participant": "worker", "from": 300, "to": 678, "type": "backend" },
+    { "participant": "meas", "from": 370, "to": 594, "type": "messagebus" },
+    { "participant": "env", "from": 454, "to": 636, "type": "cloud" },
+    { "participant": "store", "from": 580, "to": 594, "type": "database" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Per item", "items": ["Timeout returns but leaves the thread running", "Store or cleanup errors are fatal"] },
+    { "dot": "amber", "title": "Node layers", "items": ["The flock winner keeps l1_system, power, l3", "NODE_WINDOW=1 moves them to the parent"] },
+    { "dot": "rose", "title": "Abort", "items": ["One fatal result terminates every worker", "Final sweep is a no-op without --run-id"] }
+  ]
+}

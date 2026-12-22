@@ -1,0 +1,45 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# One scored Terminal-Bench task through the cluster's LLM gateway with the litellm agent.
+# OPENAI_API_BASE and a non-admin gateway key come from the toolkit contract.
+#
+#   helm install tb1 deploy/chart -n agent-sandbox-system -f deploy/chart/presets/tb2-gateway.yaml
+#
+# The model is the contract's AGENTSYSPERF_LLM_MODEL when it names one, else run.defaultModel
+# below (the classic GenAI gateway's name). The Intel Agent Toolkit's LiteLLM serves catalog
+# ids, so there put AGENTSYSPERF_LLM_MODEL=openai/qwen2-5-coder-14b in the contract, or pass
+# --set run.defaultModel=openai/qwen2-5-coder-14b. A --model in run.args wins over both.
+#
+# The model must be one your gateway serves. List them from a node or any host with
+# kubectl; the gateway's cluster DNS name does not resolve outside a pod, so go through a
+# port-forward. It listens on 127.0.0.1 only, on a free local port kubectl picks (`:4000`),
+# and fails if it cannot. With a fixed local port already taken on 127.0.0.1, kubectl binds
+# only [::1] and the key goes to whatever listens on 127.0.0.1. The key reaches curl on
+# stdin, not on its command line. The gateway's Service is litellm/litellm on the Intel
+# Agent Toolkit and genai-gateway/genai-gateway-service on the classic GenAI gateway:
+#   gw_ns=litellm gw_svc=litellm    # classic: gw_ns=genai-gateway gw_svc=genai-gateway-service
+#   log=$(mktemp); kubectl -n "$gw_ns" port-forward --address 127.0.0.1 \
+#     "svc/$gw_svc" :4000 >"$log" & pf=$!
+#   sleep 2; port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$log")
+#   kubectl -n agent-sandbox-system get secret asp-litellm-key \
+#     -o jsonpath='{.data.OPENAI_API_KEY}' | base64 -d | sed 's/^/Authorization: Bearer /' |
+#     curl -s -H @- "http://127.0.0.1:${port:?no port-forward, see $log}/v1/models"; kill $pf
+# Other tasks: copy this file and edit run.args (Helm replaces a list, it does not merge
+# it). Screen a new task's image first (scripts/screen_task_images.sh): only OK is
+# runnable.
+toolkit:
+  enabled: true
+persistence:
+  mode: ephemeral
+run:
+  ttlSecondsAfterFinished: 86400
+  args: [run, -b, terminal-bench, --tasks, fix-git, --agent, litellm,
+         --engine, k8s-sandbox, --sandbox-provision, image,
+         --measurement-profile, cluster, --timeout, "1800", --max-turns, "200"]
+  defaultModel: openai/Qwen/Qwen2.5-Coder-14B-Instruct

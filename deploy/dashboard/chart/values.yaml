@@ -1,0 +1,195 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Reference implementation only. The AgentSysPerf dashboard is a sample UI provided for
+# demonstration and evaluation. It is not part of the supported AgentSysPerf product, which is
+# the command-line tool. It has no authentication of its own and is not intended for
+# production use. If you deploy it, you are responsible for securing it, for example behind
+# ingress-nginx basic-auth or your platform's gateway, and for restricting network access.
+#
+# AgentSysPerf dashboard (Streamlit). Served at <host>/agent-sysperf. Reads the shared
+# PostgreSQL result store when the `postgresql` block below names one, else the SQLite
+# results.db on its volume.
+
+# "" = release-qualified: the Deployment, Service, Ingress, ServiceAccount and claim are
+# <release>-agentsysperf-dashboard. A fixed default here once gave every release the
+# same cluster-wide RBAC names, so a second dashboard could not install. Set it to keep
+# a name a deploy already uses (the toolkit's passes <release>-dashboard). Objects
+# outside the release's namespace (the node-reader ClusterRole and its binding, the
+# launch Role) are named from the namespace and release instead, whatever this says.
+fullnameOverride: ""
+nameOverride: ""
+
+image:
+  # Built on-node from the agentsysperf source (not pulled), as deploy/dashboard/README.md
+  # says. "" = the chart's appVersion, the tag that build gives the image.
+  repository: agentsysperf-dashboard
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# One Streamlit session per instance; the store is external Postgres, so this is about
+# UI session affinity, not a single-writer constraint.
+replicaCount: 1
+
+# Streamlit path prefix (no ingress rewrite). Empty = serve at the host root.
+baseUrlPath: agent-sysperf
+
+# The UI's in-pod "Run an experiment" launcher. It is UNAUTHENTICATED and served on the
+# shared ingress host, so it is off unless enabled here. false also pins it off in the
+# pod (AGENTSYSPERF_LAUNCH=off): under the default hostPath the launcher's sentinel file
+# is the node's own ~/.agentsysperf/launch_enabled, which an operator may have touched
+# for a local demo. true touches that file, arming the host's own dashboard too.
+launchEnabled: false
+
+# Cluster demos on the Launch page: fixed presets (src/agentsysperf/launch/k8s_jobs.py) started
+# as Kubernetes Jobs in `namespace`, with a live progress bar. Grants this dashboard a
+# ServiceAccount that may create/delete Jobs and read pods, logs, Sandboxes and the
+# contract ConfigMap there — no Secrets. REQUIRES ingress.basicAuth.secretName: a button
+# that starts cluster work is not served without a login. And, because only ingress-nginx
+# enforces that login, an IngressClass named ingress.className with controller
+# k8s.io/ingress-nginx on the cluster: looked up at install, so helm template refuses.
+# Or gatewayLogin: true, where a gateway in front of the dashboard signs people in.
+launch:
+  jobs:
+    enabled: false
+    namespace: agent-sandbox-system
+    # true: a gateway in front of the dashboard signs people in (the Intel Agent Toolkit's
+    # Keycloak sign-on on the dashboard's route), so the Ingress and basic-auth checks are
+    # skipped; needs ingress.enabled=false, and that gateway's proxy pods in
+    # networkPolicy.from. The chart cannot see the gateway: whoever sets this vouches
+    # for its login. In an Istio ambient mesh (the toolkit's) the gateway's connections
+    # arrive on the mesh's port, TCP 15008, which this chart's policy does not open: the
+    # platform's own NetworkPolicy has to open it, to those proxy pods and to no one else
+    # (deploy/dashboard/README.md).
+    gatewayLogin: false
+    # The gateway model the live demo may call, as the gateway names it; the launcher adds
+    # openai/. The Intel Agent Toolkit's LiteLLM serves catalog ids (qwen2-5-coder-14b),
+    # the classic GenAI gateway Hugging Face names (Qwen/Qwen2.5-Coder-14B-Instruct).
+    # Empty hides that demo.
+    liveModel: ""
+    # Path, inside the driver pod, of a replay fixture you recorded for the Concurrency
+    # ladder demo. The driver image ships none (fixtures/ is a placeholder whose every
+    # lookup misses), and the ladder's Job is ephemeral and mounts nothing else, so the
+    # fixture must be in an image built for it. Empty hides the demo.
+    replayFixture: ""
+
+# Streamlit's default colour theme: dark or light. A viewer can still switch in the app's
+# own Settings menu; this is what a meeting room sees first.
+theme: dark
+
+service:
+  port: 7870
+
+# Non-root: the image's user asp (10001:10001), no privilege escalation, no capabilities,
+# and the runtime's default seccomp profile. Under persistence.mode=hostPath the pod runs
+# as persistence.hostPathRunAs instead (below). To drop a key, set it to null.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities: {drop: [ALL]}
+
+# Who may connect to the dashboard's port. Its login is the ingress controller's
+# basic-auth on the Ingress below, and the app has none of its own, so a pod that
+# reached the Service directly would skip it. On, only `from` may connect: by default
+# ingress-nginx's controller pods in its own namespace. Serving through another proxy
+# (an Envoy Gateway route, say)? Name that proxy's pods here instead. The launcher
+# (launch.jobs.enabled, launchEnabled) refuses to render with this off, or with `from`
+# empty, which Kubernetes reads as everyone.
+networkPolicy:
+  enabled: true
+  from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-nginx
+
+# The Ingress is the dashboard's only login: ingress-nginx's basic-auth, from the Secret
+# named in basicAuth.secretName. With the Ingress on and no Secret named, the chart
+# refuses to render, so a default install never serves results without a login. The
+# chart adds no certificate (no tls: block): TLS for the host is yours, and basic-auth
+# over plain HTTP sends the password in the clear.
+ingress:
+  enabled: true
+  className: nginx
+  host: api.example.com        # your ingress host
+  # nginx basic-auth: a Secret holding an htpasswd line under key `auth`
+  # (kubectl create secret generic <name> --from-file=auth=<htpasswd file>).
+  basicAuth:
+    secretName: ""
+  # true serves the dashboard through the Ingress with NO login: anyone who can reach
+  # the host reads every stored result. For a closed lab network only, and never with
+  # a launcher (launchEnabled, launch.jobs.enabled), which is refused.
+  allowAnonymous: false
+  annotations:                 # Streamlit's WebSocket needs long timeouts, buffering off
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+
+# Result store the dashboard reads from. With neither value set it reads the SQLite
+# results.db under the `persistence` volume below — under the default hostPath, the
+# node's own ~/.agentsysperf store. Same schema as the driver chart (agentsysperf
+# deploy/chart) for one consistent convention:
+#   url        — literal postgresql://user:pass@host:5432/db
+#   urlSecret  — source it from a Secret via secretKeyRef (preferred; keeps the
+#                password out of values/pod-spec). This is how the toolkit wires the
+#                shared pgvector DSN: it projects secret `asp-pg-dsn` (key `dsn`) into
+#                this namespace, so setting postgresql.urlSecret.secretName=asp-pg-dsn
+#                is all that is needed. Takes precedence over url.
+# Injected into the dashboard as AGENTSYSPERF_STORE_URL.
+postgresql:
+  url: ""
+  urlSecret:
+    secretName: ""
+    secretKey: dsn
+
+# AGENTSYSPERF_HOME volume — scratch/artifacts, plus the SQLite store when no PostgreSQL
+# is configured above. Default hostPath keeps any on-node artifacts (plots, exports) in
+# one node directory, created if absent; point it at the operator's own store (e.g.
+# /home/<user>/.agentsysperf) to show runs written there, and pin nodeName to that node.
+#   pvc mode is still available (chart-owned claim) for a self-contained UI that only shows
+#   its own in-pod launcher runs — set mode: pvc if you don't want the shared host dir.
+#   ephemeral (emptyDir) is for a UI whose store is PostgreSQL: the volume is scratch
+#   only, so nothing ties the pod to one node's home directory. The toolkit uses it.
+persistence:
+  mode: hostPath
+  hostPath: /var/lib/agentsysperf
+  # The uid:gid the pod runs as under hostPath: the owner of persistence.hostPath on the
+  # node, so the non-root dashboard can read and write it. The default is the image's
+  # own user, asp (10001:10001), so the directory has to be that user's before the pod
+  # starts (the kubelet would create it as root, and the pod then stops with a message
+  # saying so):
+  #   sudo install -d -o 10001 -g 10001 /var/lib/agentsysperf
+  # For a store someone else owns, name its owner. 0:0 runs the pod as root with root's
+  # default capabilities and has to be asked for; it was the default before 2.0.0rc8.
+  # Under pvc or ephemeral the pod runs as podSecurityContext says.
+  hostPathRunAs: "10001:10001"
+  existingClaim: ""
+  storageClass: local-path
+  size: 5Gi
+
+# The dashboard's own ServiceAccount. rbac.nodeReader grants get/list on nodes
+# (cluster-wide, read-only) so the Cluster pages can list the nodes from inside the
+# cluster, where there is no kubectl and no ssh to the nodes.
+serviceAccount:
+  create: true
+rbac:
+  nodeReader: true
+
+resources: {}
+nodeName: ""
+nodeSelector: {}
+tolerations: []
+# e.g. the toolkit's contract: [{configMapRef: {name: asp-cluster-env}},
+# {secretRef: {name: asp-langfuse, optional: true}}] — Grafana/Langfuse URLs and keys.
+envFrom: []
+# Extra container env, e.g. AGENTSYSPERF_DASH_EXCLUDE_RUNS (comma-separated run ids
+# hidden from the run selectors).
+extraEnv: []
+podAnnotations: {}

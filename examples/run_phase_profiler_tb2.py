@@ -23,11 +23,11 @@ Modes:
 
 Usage:
     # Dry run (no API key needed, validates pipeline):
-    poetry run python examples/run_phase_profiler_tb2.py --dry-run
+    python examples/run_phase_profiler_tb2.py --dry-run
 
     # Real run (requires API key):
     export OPENAI_API_KEY=sk-...
-    poetry run python examples/run_phase_profiler_tb2.py --model gpt-4o-mini --tasks 2
+    python examples/run_phase_profiler_tb2.py --model gpt-4o-mini --tasks 2
 """
 
 from __future__ import annotations
@@ -40,13 +40,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from src.analyzers.phase_profiler import PhaseProfiler
-from src.benchmarks.terminal_bench.dataset import generate_sample_tasks
-from src.benchmarks.terminal_bench.environment import StandaloneEnvironment
-from src.measurements.l1_subspan.probe import L1SubSpanMeasurement
-from src.runner import RunContext, track_span
+from agentsysperf.analyzers.phase_profiler import PhaseProfiler
+from agentsysperf.benchmarks.terminal_bench.dataset import generate_sample_tasks
+from agentsysperf.benchmarks.environments.base import StandaloneEnvironment
+from agentsysperf.measurements.l1_subspan.probe import L1SubSpanMeasurement
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -60,8 +60,8 @@ def make_measurements() -> list:
     """Build measurement stack: L1 always, L3 if perf is available."""
     measurements = [L1SubSpanMeasurement()]
     try:
-        from src.measurements.l3_perf.probe import L3PerfMeasurement
-        from src.measurements.l3_perf._perf_subprocess import perf_available
+        from agentsysperf.measurements.l3_perf.probe import L3PerfMeasurement
+        from agentsysperf.measurements.l3_perf._perf_subprocess import perf_available
         if perf_available():
             measurements.append(L3PerfMeasurement(target="self", sample_interval_ms=50))
             print("  L3 perf counters: ENABLED (IPC, cache-miss will populate)")
@@ -78,7 +78,7 @@ def run_with_real_llm(model: str, max_turns: int, num_tasks: int) -> RunContext:
     All 5 phases instrumented: admit (env setup), retrieve (context embedded in
     LiteLLM loop), reason + act (from LiteLLMTerminalAgentLoop), commit (oracle).
     """
-    from src.agent_loops.litellm_terminal_loop import LiteLLMTerminalAgentLoop
+    from agentsysperf.agent_loops.litellm_terminal_loop import LiteLLMTerminalAgentLoop
 
     tasks = generate_sample_tasks(n=num_tasks)
     measurements = make_measurements()
@@ -109,7 +109,7 @@ def run_with_real_llm(model: str, max_turns: int, num_tasks: int) -> RunContext:
                     import asyncio
                     asyncio.run(env.start())
                     for cmd in task.setup_commands:
-                        from src.benchmarks.terminal_bench.environment import SyncEnvironmentWrapper
+                        from agentsysperf.benchmarks.environments.base import SyncEnvironmentWrapper
                         SyncEnvironmentWrapper(env).exec(cmd, timeout_sec=10)
 
                 # Phase 03+04: Reason+Act — handled inside LiteLLMTerminalAgentLoop
@@ -182,7 +182,7 @@ def run_dry_mode(num_turns: int = 6) -> RunContext:
                 env = StandaloneEnvironment()
                 import asyncio
                 asyncio.run(env.start())
-                from src.benchmarks.terminal_bench.environment import SyncEnvironmentWrapper
+                from agentsysperf.benchmarks.environments.base import SyncEnvironmentWrapper
                 sync_env = SyncEnvironmentWrapper(env)
                 sync_env.exec("printf 'a=1\\nb=2\\nc=3\\n' > foo.py", timeout_sec=5)
                 sync_env.exec("printf 'def f():\\n    pass\\n\\ndef g():\\n    pass\\n' > bar.py", timeout_sec=5)

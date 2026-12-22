@@ -9,18 +9,21 @@
 """
 AgentSysPerf Demo Dashboard
 =========================
-Run with: streamlit run demo_app.py --server.port 7860 --server.address 0.0.0.0
+Run with: streamlit run demo_app.py --server.port 7860 --server.address 0.0.0.0 --browser.gatherUsageStats false
 Service URLs are derived from the host (see _service_host), so this works on any
 box — set AGENTSYSPERF_HOST to override the advertised hostname.
 """
 
+import logging
 import os
 import socket
 import sys
 from pathlib import Path as _Path
 # Make the repo importable when running this script directly, without a
-# hardcoded absolute path (works for any checkout location).
+# hardcoded absolute path (works for any checkout location). The package is
+# src/agentsysperf (src layout); experiments/ stays at the root.
 sys.path.insert(0, str(_Path(__file__).resolve().parent))
+sys.path.insert(0, str(_Path(__file__).resolve().parent / "src"))
 
 import json
 import re
@@ -34,6 +37,10 @@ st.set_page_config(
     page_icon="⚡",
     layout="wide",
 )
+
+# Above every page: this UI is a reference implementation, with no login of its own.
+from agentsysperf.dashboard.notice import show_reference_notice
+show_reference_notice(st)
 
 
 def _service_host() -> str:
@@ -49,7 +56,7 @@ def _service_host() -> str:
         fqdn = socket.getfqdn()
         if fqdn and fqdn != "localhost":
             return fqdn
-    except Exception:
+    except Exception:  # falls back to the hostname  # nosec B110
         pass
     return socket.gethostname()
 
@@ -69,7 +76,7 @@ def _emon_analyzer():
     only lights up its EmonAnalyzer findings when that plugin is installed.
     """
     try:
-        from src.protocols import discover_analyzers
+        from agentsysperf.protocols import discover_analyzers
         return discover_analyzers().get("emon")
     except Exception:
         return None
@@ -81,7 +88,7 @@ _HOST = _service_host()
 
 @st.cache_data
 def load_platform():
-    from src.platform import detect_platform
+    from agentsysperf.platform import detect_platform
     p = detect_platform()
     return {
         "model_name": p.model_name,
@@ -102,7 +109,7 @@ def load_platform():
 
 @st.cache_data
 def load_preflight():
-    from src.preflight import SystemCheck
+    from agentsysperf.preflight import SystemCheck
     check = SystemCheck()
     report = check.run()
     return {
@@ -117,8 +124,9 @@ def load_preflight():
 
 # Source records via the data-access layer (store-first, verbatim JSON
 # fallback) instead of a hardcoded path. The transform logic below is
-# unchanged — only the SOURCE of `raw` moved. See src/dashboard_data.py.
-import src.dashboard_data as _data
+# unchanged — only the SOURCE of `raw` moved. See src/agentsysperf/dashboard_data.py.
+import agentsysperf.dashboard_data as _data
+from agentsysperf.storage.task_outcomes import run_counts
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -130,7 +138,7 @@ _TMP = tempfile.gettempdir()
 _SYNTHETIC_FALLBACK = [Path(f"{_TMP}/agentsysperf_scratch/synthetic_l1_l3")]
 
 
-# ── Provenance labelling (P1) ────────────────────────────────────────────────
+# ── Provenance labelling ─────────────────────────────────────────────────────
 # Panels on one page can describe unrelated experiments. The landing page showed
 # a 10-task LLM correctness run in its KPIs and, directly below, a scaling curve
 # from ONE task (circuit-fibsqrt) driven by the LLM-free `oracle` agent on a
@@ -175,7 +183,21 @@ def _prov_model(model: str) -> str:
     return re.sub(r"-\d{8}(-v\d+[:.]\d+)?$", "", short)
 
 
-# ── No silent zeros (P4) ─────────────────────────────────────────────────────
+# ── An unreachable store is not an empty one ─────────────────────────────────
+# Opening the results store can fail: the database is down, the DSN is wrong, the
+# password is. The page still renders, but says so instead of "No result in the store
+# yet": a failure must not read as an empty store. The text matches the pages that already report a
+# store error; the store's own messages redact the DSN password. A missing SQLite file
+# is a fresh host, not a failure: callers check it first, as those pages do.
+_log = logging.getLogger("agentsysperf.dashboard")
+
+
+def _store_unreachable(e: BaseException) -> None:
+    _log.warning("cannot open the result store", exc_info=e)
+    st.error(f"Could not open the result store: {type(e).__name__}: {e}")
+
+
+# ── No silent zeros ──────────────────────────────────────────────────────────
 # `d.get("key", 0)` turns a missing key into a plausible-looking measurement.
 # This has produced three user-visible bugs already:
 #   * throughput_trials_per_min — the stored column is throughput_per_min, so
@@ -272,7 +294,11 @@ _BENCH_SLUG = {
 
 @st.cache_data
 def load_benchmarks():
-    raw = _data.get_records("terminal-bench", fallback_paths=_SYNTHETIC_FALLBACK)
+    # `synthetic-cpu`, not `terminal-bench`: this feeds the synthetic-workload IPC /
+    # cache-miss charts, and `agentsysperf run --benchmark synthetic_cpu` (README
+    # Quickstart A) is what stores them. Asked for `terminal-bench`, the page ignored
+    # that run and showed a scored run's turn spans instead, when the store had one.
+    raw = _data.get_records("synthetic-cpu", fallback_paths=_SYNTHETIC_FALLBACK)
     if not raw:
         return []
 
@@ -299,34 +325,6 @@ def load_benchmarks():
         })
 
     return benchmarks
-
-
-@st.cache_data
-def load_analysis():
-    from src.analyzers.memory_bandwidth import MemoryBandwidthAnalyzer
-    from src.protocols import MeasurementRecord
-
-    raw = _data.get_records("terminal-bench", fallback_paths=_SYNTHETIC_FALLBACK)
-    if not raw:
-        return []
-
-    records = [MeasurementRecord(span_id=r["span_id"], layer=r["layer"], payload=r["payload"]) for r in raw]
-
-    analyzer = MemoryBandwidthAnalyzer()
-    results = []
-    for r in analyzer.analyze(records):
-        task = r.span_id.split("::")[-1]
-        patterns = r.evidence.get("patterns_matched", [])
-        solutions = r.evidence.get("solutions", [])
-        results.append({
-            "task": task,
-            "verdict": r.verdict,
-            "confidence": round(r.confidence * 100),
-            "patterns": [p["pattern"] for p in patterns],
-            "solutions": [{"name": s["name"], "category": s["category"], "impact": s["expected_impact"]} for s in solutions[:4]],
-        })
-
-    return results
 
 
 # ─── Sidebar ─────────────────────────────────────────────────────────────
@@ -363,9 +361,6 @@ _NAV_PAGES = {
     "Observability": [
         "Langfuse Traces",
         "Grafana Dashboard",
-    ],
-    "Workflows": [
-        "Spec Decode Workflow",
     ],
 }
 
@@ -481,16 +476,20 @@ if demo_page == "Dashboard":
 
     # ─── Top-level KPIs ──────────────────────────────────────────────────
     # Gather data from store + filesystem
-    from src.storage.sqlite_store import SQLiteResultStore
+    from agentsysperf.home import sqlite_store_path, store_dsn
+    from agentsysperf.storage import open_store
     _dash_store = None
     _dash_runs = []
     _dash_sweeps = []
     try:
-        _dash_store = SQLiteResultStore.open(read_only=True)
-        _dash_runs = _dash_store.list_runs(limit=100)
-        _dash_sweeps = _dash_store.query_sweeps()
-    except Exception:
-        pass
+        _dash_db = sqlite_store_path()
+        if _dash_db is None or _dash_db.exists():    # no results.db yet: a fresh host
+            _dash_store = open_store(store_dsn(), read_only=True)
+            _dash_runs = _dash_store.list_runs(limit=100)
+            _dash_sweeps = _dash_store.query_sweeps()
+    except Exception as _e:
+        _dash_store = None
+        _store_unreachable(_e)
 
     _dash_benchmarks_with_data = set()
     _TB2_DIRS = [Path(f"{_TMP}/agentsysperf_emon_tb2"), Path(f"{_TMP}/agentsysperf_phase_emon_tb2"),
@@ -547,6 +546,10 @@ if demo_page == "Dashboard":
     def _is_sweep_cell(row) -> bool:
         rid = row.get("run_id") or ""
         if any(rid == s or rid.startswith(f"{s}::") for s in _dash_cell_ids):
+            return True
+        # `agentsysperf sweep import` stamps every row it writes (the sweep's
+        # own row and each cell) with run_kind in the metadata JSON.
+        if _jmeta(row).get("run_kind") in ("sweep", "sweep_cell"):
             return True
         # Fall back on the shape the sweep runner writes when the sweep row
         # itself is gone: no benchmark_id at all.
@@ -640,7 +643,7 @@ if demo_page == "Dashboard":
         st.caption(_prov_caption(
             f"Latest Terminal-Bench run `{_latest.get('run_id', '?')}`",
             f"model `{_prov_model(_latest.get('model'))}`",
-            f"{_latest.get('passed_tasks', '?')}/{_latest.get('total_tasks', '?')} passed",
+            run_counts(_latest).summary(),
             _prov_age(_latest.get("start_time")),
             "measured on the full machine, not a pinned cpuset",
         ))
@@ -695,12 +698,11 @@ if demo_page == "Dashboard":
             _dash_df = pd.read_csv(_dash_emon_csv)
 
             def _dash_find_metric(df, keyword):
-                # NaN must read as "not measured", not as a value. On Clearwater
-                # Forest the CWF pyEDP XML defines ZERO TMA nodes, so pyEDP still
-                # emits every metric_TMA_* column but leaves them empty. NaN
-                # passes `is not None`, so the panel drew four bars of nothing
-                # and looked like a rendering failure rather than an unsupported
-                # metric. See memory: "CWF defines zero TMA nodes".
+                # NaN must read as "not measured", not as a value. On a SKU whose
+                # pyEDP XML defines ZERO TMA nodes, pyEDP still emits every
+                # metric_TMA_* column but leaves them empty. NaN passes
+                # `is not None`, so the panel drew four bars of nothing and looked
+                # like a rendering failure rather than an unsupported metric.
                 import math
                 for col in df.columns:
                     if keyword.lower() in col.lower():
@@ -763,7 +765,7 @@ if demo_page == "Dashboard":
         _dash_ea = _emon_analyzer()
         if _dash_emon_csv and _dash_ea is not None:
             try:
-                from src.protocols import MeasurementRecord
+                from agentsysperf.protocols import MeasurementRecord
                 _dash_er = list(_dash_ea.analyze([MeasurementRecord(span_id="dash", layer="emon", payload={"csv_path": str(_dash_emon_csv)})]))
                 if _dash_er:
                     _dash_ev = _dash_er[0].evidence
@@ -798,7 +800,7 @@ if demo_page == "Dashboard":
     # chart was a flat line at zero. Use the same builder as the Scaling page so
     # the two views cannot drift again.
     if _glance_meta is not None and _glance_pts:
-        from src.dashboard.scaling_views import throughput_knee_figure
+        from agentsysperf.dashboard.scaling_views import throughput_knee_figure
 
         # _glance_meta / _glance_pts were selected above (best-evidenced sweep),
         # so the KPI knee and this chart always describe the SAME sweep.
@@ -840,8 +842,8 @@ if demo_page == "Dashboard":
     else:
         st.info(
             "No scaling data in the store yet. Run a sweep "
-            "(`harness/scripts/run_density_test_cwf.sh`), then import it with "
-            "`agentsysperf sweep import`."
+            "(`agentsysperf sweep run`, or `agentsysperf run-streams --rungs ...` "
+            "and then `agentsysperf sweep import <dir>`)."
         )
 
     # ─── Quick Actions ───────────────────────────────────────────────────
@@ -855,7 +857,7 @@ if demo_page == "Dashboard":
         st.code("python -m experiments.scaling.run_experiment --quick", language="bash")
         st.caption("Run density experiment")
     with _qa3:
-        st.code("poetry run agentsysperf db ls", language="bash")
+        st.code("agentsysperf db ls", language="bash")
         st.caption("List stored runs")
 
 
@@ -897,7 +899,8 @@ elif demo_page == "Platform::Platform Discovery":
         st.metric("AVX-512", "Yes" if platform["has_avx512"] else "No")
 
     st.markdown("---")
-    st.info("Works on **Intel Xeon**, **AMD EPYC**, and **ARM Neoverse**. Thresholds and analysis adapt automatically.")
+    st.info("Platform detection recognises **Intel Xeon**, **AMD EPYC** and **Arm Neoverse** "
+            "CPUs and reports what it finds on this host.")
 
 
 elif demo_page == "Platform::Pre-flight Validation":
@@ -943,9 +946,34 @@ elif demo_page == "Terminal-Bench::Hardware Baselines":
     st.markdown("9 synthetic CPU workloads measured with IPC and cache miss rate in 18 seconds.")
 
     benchmarks = load_benchmarks()
+    _hb_has_pmu = any(b.get("ipc") for b in benchmarks)
 
     if not benchmarks:
-        st.error("No benchmark data found. Run `examples/run_synthetic_l1_l3.py` first.")
+        st.info("No synthetic-cpu run in the store. Run `agentsysperf run --benchmark "
+                "synthetic_cpu --num-tasks 3` (README Quickstart A); IPC and cache-miss "
+                "rates need `perf` access on the host.")
+    elif not _hb_has_pmu:
+        # Quickstart A on a host without perf access stores L1 only: charted, every
+        # workload read IPC 0 and cache-miss 0, which looks like a measurement.
+        _hb_rid = _data.latest_run_id("synthetic-cpu") or "legacy JSON"
+        st.info(
+            f"The newest synthetic-cpu run (`{_hb_rid}`, {len(benchmarks)} workload(s)) "
+            f"carries no PMU (L3) records, so there is no IPC or cache-miss rate to draw. "
+            f"`l3_perf` needs the `perf` binary and `perf_event_paranoid` ≤ 1; "
+            f"`agentsysperf preflight` checks the host, and a rerun of `agentsysperf run "
+            f"--benchmark synthetic_cpu --num-tasks 3` then fills these charts.",
+            icon="ℹ️")
+        st.dataframe(
+            [{k: b[k] for k in ("task", "duration_ms", "cpu_time_s", "cpu_pct", "rss_mb")} for b in benchmarks],
+            column_config={
+                "task": "Workload",
+                "duration_ms": st.column_config.NumberColumn("Duration (ms)", format="%.0f"),
+                "cpu_time_s": st.column_config.NumberColumn("CPU Time (s)", format="%.2f"),
+                "cpu_pct": st.column_config.NumberColumn("CPU %", format="%.1f"),
+                "rss_mb": st.column_config.NumberColumn("RSS (MB)", format="%.0f"),
+            },
+            use_container_width=True,
+        )
     else:
         # IPC Chart
         tasks = [b["task"] for b in benchmarks]
@@ -1000,64 +1028,23 @@ elif demo_page == "Terminal-Bench::Hardware Baselines":
             use_container_width=True,
         )
 
-        st.markdown("---")
-        st.info("**Key insight**: `io` workload (IPC=1.65, 97% cache miss) is clearly memory-bound. `control` (IPC=5.98) is compute-efficient.")
+        # Read from the run shown, not fixed text: a fixed "key insight" named workloads
+        # and numbers that a Quickstart run does not have.
+        _hb_mem = [b["task"] for b in benchmarks if b["cache_miss_pct"] > 50]
+        _hb_cpu = [b["task"] for b in benchmarks if b["ipc"] >= 4]
+        if _hb_mem or _hb_cpu:
+            st.markdown("---")
+            st.info("**Read from this run**: "
+                    + (f"cache-miss rate above 50% (memory-bound): {', '.join(f'`{t}`' for t in _hb_mem)}. " if _hb_mem else "")
+                    + (f"IPC of 4 or more (compute-efficient): {', '.join(f'`{t}`' for t in _hb_cpu)}." if _hb_cpu else ""))
 
-    # ─── Bottleneck Analysis (merged) ────────────────────────────────────
-    st.markdown("---")
-    st.header("Bottleneck Analysis")
-    st.markdown("Identifies memory subsystem patterns and maps them to optimization solutions.")
-
-    analysis = load_analysis()
-
-    if not analysis:
-        st.warning("No analysis data. Run benchmarks first.")
-    else:
-        # Split into bottleneck vs clean
-        bottlenecks = [a for a in analysis if a["verdict"] != "no_memory_bottleneck"]
-        clean = [a for a in analysis if a["verdict"] == "no_memory_bottleneck"]
-
-        if bottlenecks:
-            st.subheader("Bottlenecks Detected")
-            for item in bottlenecks:
-                with st.expander(f"**{item['task']}** — {item['verdict']} ({item['confidence']}% confidence)", expanded=True):
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.markdown("**Patterns:**")
-                        for p in item["patterns"]:
-                            st.markdown(f"- `{p}`")
-                    with col2:
-                        st.markdown("**Solutions:**")
-                        for s in item["solutions"]:
-                            st.markdown(f"- **{s['name']}** [{s['category']}]")
-                            st.caption(f"  {s['impact']}")
-
-        if clean:
-            st.subheader("No Memory Bottleneck")
-            clean_tasks = ", ".join([f"`{a['task']}`" for a in clean])
-            st.success(f"Compute-efficient workloads: {clean_tasks}")
-
-        st.markdown("---")
-
-        # Solution mapping summary
-        st.subheader("Solution Registry")
-        solution_data = [
-            {"Solution": "Speculative Decoding", "Category": "algorithmic", "Trigger": "weight_streaming"},
-            {"Solution": "Quantization (INT8/INT4)", "Category": "algorithmic", "Trigger": "weight_streaming"},
-            {"Solution": "NUMA-Aware Scheduling", "Category": "scheduling", "Trigger": "cross_numa_traffic"},
-            {"Solution": "RAG (Context Reduction)", "Category": "architecture", "Trigger": "kv_cache_pressure"},
-            {"Solution": "Cache Partitioning (RDT)", "Category": "hardware", "Trigger": "capacity_thrashing"},
-            {"Solution": "Memory Interleaving", "Category": "hardware", "Trigger": "bandwidth_saturation"},
-            {"Solution": "Data Tiling", "Category": "algorithmic", "Trigger": "working_set_overflow"},
-        ]
-        st.dataframe(solution_data, use_container_width=True)
 
 
 elif demo_page == "Terminal-Bench::Agent Performance":
     st.title("Terminal-Bench: Agent Performance")
     st.markdown("Real agent workload: LLM reasoning + tool execution in a terminal environment, measured per-turn.")
 
-    from src.analyzers.phase_profiler import PHASE_LABELS, PHASE_ORDER
+    from agentsysperf.analyzers.phase_profiler import PHASE_LABELS, PHASE_ORDER
 
     _TB2_DATA_DIRS = [
         Path(f"{_TMP}/agentsysperf_emon_tb2"),
@@ -1069,6 +1056,15 @@ elif demo_page == "Terminal-Bench::Agent Performance":
         fallback_paths=_TB2_DATA_DIRS,
         layer="l1",
     )
+    # Each task's stored status, keyed as the spans below are (the task's own name). A
+    # task in status `error` never ran, or its agent never got a usable reply from the
+    # model: its spans time failed calls or a wait, not the workload. The page marks it
+    # and the analyses below leave it out.
+    from agentsysperf.storage.task_outcomes import without_tasks as _without_tasks
+
+    _tb2_rows = {str(_t["task_id"]).split("/", 1)[-1]: _t
+                 for _t in _data.task_rows(_data.latest_run_id("terminal-bench"))}
+    _tb2_errored = {str(_t["task_id"]) for _t in _tb2_rows.values() if _t.get("status") == "error"}
     # Select phase-tagged spans by their `phase` payload field, NOT by span-id
     # substrings: `admit` and `commit` fire once per task outside the turn loop,
     # so their ids carry no "turn_"/"_llm"/"_cmd" and a substring filter dropped
@@ -1159,9 +1155,25 @@ elif demo_page == "Terminal-Bench::Agent Performance":
         _sc5.metric("LLM Calls", _total_llm)
         _sc6.metric("Tool Calls", _total_tool)
         _llm_pct = (_total_llm_dur / _total_dur * 100) if _total_dur > 0 else 0
-        _sc7.metric("LLM Time %", f"{_llm_pct:.0f}%")
+        _sc7.metric(
+            "Reason-phase wall %", f"{_llm_pct:.0f}%",
+            help=(
+                "`reason` phase wall clock as a share of ALL phase wall clock "
+                f"({_total_dur/1000:.1f} s across {_n_tasks} task(s)) — a "
+                "wall-clock share, not CPU work, and the driver's blocking time "
+                "on a remote HTTPS call rather than work done on any device."
+            ),
+        )
         _avg_turns = _total_llm / _n_tasks if _n_tasks else 0
         _sc8.metric("Avg Turns/Task", f"{_avg_turns:.1f}")
+        if _tb2_errored:
+            st.warning(
+                f"**{len(_tb2_errored)} of {len(_tb2_rows)} task(s) ended in an execution "
+                f"error** ({', '.join(sorted(k for k, t in _tb2_rows.items() if t.get('status') == 'error'))}): "
+                f"stored with status `error`, not scored. Their spans time failed model calls "
+                f"or a wait for an environment, not the workload. The totals on this part of "
+                f"the page include them; the phase and network analyses below leave them out."
+            )
 
         # Wall time by phase — all five, so the parts sum to the whole.
         st.markdown("#### Wall Time by Phase")
@@ -1187,12 +1199,18 @@ elif demo_page == "Terminal-Bench::Agent Performance":
         ]
         _task_rows = []
         for _tk, _tv in sorted(_tb2_tasks.items()):
-            _row = {"Task": _tk, "Turns": _tv["llm_calls"],
+            _row = {"Task": _tk,
+                    # The stored outcome: `error` is not a wrong answer, and not a result.
+                    "Status": (_tb2_rows.get(_tk) or {}).get("status") or "—",
+                    "Turns": _tv["llm_calls"],
                     "Duration (ms)": round(_tv["total_dur_ms"], 0)}
             for _ph in _present:
                 _row[f"{_ph} (ms)"] = round(_tv["phase_dur_ms"][_ph], 1)
             _row["Avg CPU %"] = round(_tv["cpu_pct_sum"] / max(_tv["cpu_count"], 1), 1)
             _row["Peak RSS (MB)"] = round(_tv["rss_kb_peak"] / 1024, 1)
+            if _tb2_errored:
+                _err = " ".join(str((_tb2_rows.get(_tk) or {}).get("error") or "").split())
+                _row["Error"] = (_err[:157] + "...") if len(_err) > 160 else (_err or "—")
             _task_rows.append(_row)
         st.dataframe(_task_rows, use_container_width=True, hide_index=True)
 
@@ -1296,7 +1314,7 @@ elif demo_page == "Terminal-Bench::Agent Performance":
     each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
     """)
 
-    from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
+    from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
 
     _PHASE_DATA_DIRS = {
         "Terminal-Bench": [
@@ -1316,20 +1334,32 @@ elif demo_page == "Terminal-Bench::Agent Performance":
         ],
     }
 
-    _raw = _data.get_records(
+    _raw_all = _data.get_records(
         _BENCH_SLUG.get(_nav_section, _nav_section),
         fallback_paths=_PHASE_DATA_DIRS.get(_nav_section, []),
     )
+    # Not the errored tasks' spans: profiled, a dead endpoint's failed calls read as
+    # "Inference dominates (100% wall-clock)".
+    _raw = _without_tasks(_raw_all, _tb2_errored)
     _phase_src = _data.latest_run_id(_BENCH_SLUG.get(_nav_section, _nav_section)) or "legacy JSON"
 
-    if not _raw:
-        _bench_lower = _nav_section.lower().replace("-", "_")
+    if _raw_all and not _raw:
+        st.info(
+            f"Every task of `{_phase_src}` ended in an execution error (status `error`), so "
+            f"there is no phase profile to draw: its spans time failed model calls or a "
+            f"wait for an environment, not the workload. The Error column above says why.")
+    elif not _raw:
+        _phase_hint = {
+            "Terminal-Bench": "python examples/run_phase_profiler_tb2.py --dry-run",
+            "SWE-Bench": "agentsysperf run -b swe-bench --tasks <instance-id>",
+        }.get(_nav_section)
         st.warning(
-            f"No phase-tagged data available for **{_nav_section}**. Run:\n\n"
-            f"```\npoetry run python examples/run_phase_profiler_{_bench_lower}.py --dry-run\n```"
+            f"No phase-tagged data available for **{_nav_section}**. "
+            + (f"Run:\n\n```\n{_phase_hint}\n```" if _phase_hint else
+               "Its adapter is not registered in this release, so no run fills this page.")
         )
     else:
-        from src.protocols import MeasurementRecord
+        from agentsysperf.protocols import MeasurementRecord
         _records = [MeasurementRecord(span_id=r["span_id"], layer=r["layer"], payload=r["payload"]) for r in _raw]
 
         _profiler = PhaseProfiler()
@@ -1477,7 +1507,116 @@ elif demo_page == "Terminal-Bench::Agent Performance":
                 for _rec in _r.recommendations:
                     st.info(_rec)
 
-            st.caption(f"Data source: `{_phase_src}`")
+            st.caption(f"Data source: `{_phase_src}`" + (
+                f", leaving out the {len(_tb2_errored)} task(s) in status `error`"
+                if _tb2_errored else ""))
+
+    # ─── Network per Phase (net layer) ───────────────────────────────────
+    # The net layer answers what the phase timings only imply: was the wall time
+    # spent moving bytes, or something else. It is deliberately narrow — the
+    # task's own container, phase spans only — so the caveats render with it.
+    st.markdown("---")
+    st.header("Task Network by Phase")
+
+    from agentsysperf.analyzers.network import NetworkLatencyAnalyzer
+    from agentsysperf.protocols import MeasurementRecord as _MR
+
+    _net_raw = _without_tasks(_data.get_records("terminal-bench", fallback_paths=_TB2_DATA_DIRS),
+                              _tb2_errored)
+    _net_only = [r for r in _net_raw if r["layer"] == "net"]
+
+    if not _net_only:
+        st.info(
+            "No `net` layer records in this run. The layer reads /proc/net/dev inside "
+            "the task environment, so it is silent on benchmarks with no container "
+            "(and on runs made before it existed)."
+        )
+    else:
+        # Same pattern as the phase section above: the verdict is recomputed from
+        # the records rather than read from analyzer_verdicts, so a threshold
+        # change shows up here without re-running the benchmark.
+        _net_results = list(NetworkLatencyAnalyzer().analyze(
+            [_MR(span_id=r["span_id"], layer=r["layer"], payload=r["payload"])
+             for r in _net_raw]
+        ))
+
+        _net_rows = []
+        for _nr in _net_results:
+            for _ph, _row in _nr.evidence["phases"].items():
+                _net_rows.append({
+                    "Task": _nr.evidence["task_id"].split("/")[-1],
+                    "Phase": _ph,
+                    "MB": _row["total_mb"],
+                    "Mbit/s": _row["mbit_s"],
+                    "Wire busy %": _row["wire_busy_pct"],
+                    "Harness CPU %": _row["harness_cpu_pct_of_phase"],
+                    "Packets": _row["packets"],
+                    "B/packet": _row["avg_packet_bytes"],
+                    "Shape": _row["traffic_shape"],
+                    "Limiter": _row["limiter"],
+                    "Baseline": _row["baseline"],
+                })
+
+        _n_tot_mb = sum(_nr.evidence["total_mb"] for _nr in _net_results)
+        _n_peak = next((_nr.evidence["peak_mbit_s"] for _nr in _net_results
+                        if _nr.evidence["peak_mbit_s"]), None)
+        _n_loss = sum(_nr.evidence["total_dropped"] + _nr.evidence["total_errors"]
+                      for _nr in _net_results)
+        _n_pkts = sum(_nr.evidence["total_packets"] for _nr in _net_results)
+
+        _nc1, _nc2, _nc3, _nc4 = st.columns(4)
+        _nc1.metric("Tasks Measured", len(_net_results))
+        _nc2.metric("Total Traffic", f"{_n_tot_mb:.1f} MB")
+        _nc3.metric("Peak Rate", f"{_n_peak:.1f} Mbit/s" if _n_peak else "—")
+        _nc4.metric("Loss", f"{_n_loss}/{_n_pkts} pkt" if _n_pkts else "—")
+
+        st.dataframe(_net_rows, use_container_width=True, hide_index=True)
+
+        _net_colors = {"admit": "#9e9e9e", "retrieve": "#2196f3", "reason": "#f44336",
+                       "act": "#4caf50", "commit": "#ff9800"}
+        _fig_net = go.Figure()
+        for _ph in ["admit", "retrieve", "reason", "act", "commit"]:
+            _sub = [_r for _r in _net_rows if _r["Phase"] == _ph]
+            if _sub:
+                _fig_net.add_trace(go.Bar(
+                    x=[_r["Task"] for _r in _sub], y=[_r["MB"] for _r in _sub],
+                    name=_ph.title(), marker_color=_net_colors.get(_ph, "#607d8b"),
+                ))
+        _fig_net.update_layout(
+            title="Environment Traffic by Phase (MB)", barmode="stack", height=300,
+            xaxis_title="Task", yaxis_title="MB",
+            margin=dict(l=50, r=30, t=40, b=30),
+        )
+        st.plotly_chart(_fig_net, use_container_width=True)
+
+        st.markdown("### Verdicts")
+        for _nr in _net_results:
+            st.markdown(
+                f"**{_nr.evidence['task_id']}** → `{_nr.verdict}` "
+                f"(rule confidence {_nr.confidence:.2f})"
+            )
+            for _rec in _nr.recommendations:
+                st.info(_rec)
+
+        # The three things that make these numbers quotable — or not.
+        _ev0 = _net_results[0].evidence
+        _basis = _ev0["peak_basis"]
+        st.caption(
+            f"Scope: {_ev0['scope_note']}. CPU column is `{_ev0['cpu_scope']}` "
+            "(AgentSysPerf's own process, not the pod's cores). "
+            f"{_ev0['packet_note']}. "
+            + (f"Wire-busy % is relative to the best rate demonstrated in this run "
+               f"({_basis['mbit_s']} Mbit/s by {_basis['task_id']}/{_basis['phase']}), "
+               "not a link capacity. " if _basis else
+               "No phase qualified as a rate basis, so wire-busy % is unavailable. ")
+            + f"Thresholds calibrated: {_ev0['thresholds']['calibrated']}."
+        )
+        if _ev0["phases_time_only"]:
+            st.caption(
+                "Measured for time but not for network: "
+                f"{', '.join(_ev0['phases_time_only'])} — the probe covers phase spans "
+                "only and the agent's LLM traffic leaves from the host process."
+            )
 
 
 elif demo_page == "Tau-Bench::Agent Performance":
@@ -1498,9 +1637,8 @@ elif demo_page == "Tau-Bench::Agent Performance":
 
     if _tau_results_dir is None:
         st.warning(
-            "No Tau-Bench results available. Run:\n\n"
-            "```bash\npoetry run python -m src.benchmarks.tau_bench.adapter "
-            "--env retail --model Qwen/Qwen3-Coder-30B --num-tasks 5\n```"
+            "No Tau-Bench results available. The Tau-Bench adapter is not registered "
+            "in this release (it cannot score), so no `agentsysperf run` fills this page."
         )
     else:
         _tau_files = list(_tau_results_dir.glob("*results*.json")) + list(_tau_results_dir.glob("*tau*.json"))
@@ -1553,7 +1691,7 @@ elif demo_page == "Tau-Bench::Agent Performance":
     each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
     """)
 
-    from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
+    from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
 
     _PHASE_DATA_DIRS_TAU = [
         Path(f"{_TMP}/agentsysperf_tau_bench"),
@@ -1569,11 +1707,12 @@ elif demo_page == "Tau-Bench::Agent Performance":
 
     if not _raw:
         st.warning(
-            "No phase-tagged data available for **Tau-Bench**. Run:\n\n"
-            "```\npoetry run python examples/run_phase_profiler_tau_bench.py --dry-run\n```"
+            "No phase-tagged data available for **Tau-Bench**. The `tau_bench` adapter is "
+            "importable but not registered in this release (it cannot score), so no "
+            "`agentsysperf run` fills this page; it shows Tau-Bench runs already in the store."
         )
     else:
-        from src.protocols import MeasurementRecord
+        from agentsysperf.protocols import MeasurementRecord
         _records = [MeasurementRecord(span_id=r["span_id"], layer=r["layer"], payload=r["payload"]) for r in _raw]
 
         _profiler = PhaseProfiler()
@@ -1742,9 +1881,9 @@ elif demo_page == "SWE-Bench::Agent Performance":
 
     if _swe_results_dir is None:
         st.warning(
-            "No SWE-Bench results available. Run:\n\n"
-            "```bash\npoetry run python -m src.benchmarks.swe_bench.adapter "
-            "--dataset princeton-nlp/SWE-bench_Lite --split test --num-tasks 5\n```"
+            "No SWE-Bench results file. A scored run goes to the result store:\n\n"
+            "```bash\nagentsysperf run -b swe-bench --tasks <instance-id>\n```\n\n"
+            "Its phase analysis is below, and `agentsysperf db show <run_id>` lists its tasks."
         )
     else:
         # dict.fromkeys dedupes: a file named e.g. swe_bench_results.json
@@ -1781,7 +1920,7 @@ elif demo_page == "SWE-Bench::Agent Performance":
     each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
     """)
 
-    from src.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
+    from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
 
     _PHASE_DATA_DIRS_SWE = [
         Path(f"{_TMP}/agentsysperf_swe_bench"),
@@ -1797,10 +1936,10 @@ elif demo_page == "SWE-Bench::Agent Performance":
     if not _raw:
         st.warning(
             "No phase-tagged data available for **SWE-Bench**. Run:\n\n"
-            "```\npoetry run python examples/run_phase_profiler_swe_bench.py --dry-run\n```"
+            "```\nagentsysperf run -b swe-bench --tasks <instance-id>\n```"
         )
     else:
-        from src.protocols import MeasurementRecord
+        from agentsysperf.protocols import MeasurementRecord
         _records = [MeasurementRecord(span_id=r["span_id"], layer=r["layer"], payload=r["payload"]) for r in _raw]
 
         _profiler = PhaseProfiler()
@@ -1987,9 +2126,20 @@ elif demo_page in ("Terminal-Bench::Hardware Analysis", "Tau-Bench::Hardware Ana
         for _r in _kpi_records:
             _sid = _r["span_id"]
             _p = _r["payload"] if isinstance(_r["payload"], dict) else {}
-            # Group by task: span_id format is "benchmark/task_name/turn_N_type"
-            _parts = _sid.split("/")
-            _task_key = "/".join(_parts[:2]) if len(_parts) >= 3 else _sid
+            # Phase spans only. The parent task span and the sub-spans nested
+            # inside admit/commit carry no `phase`, and summing all three levels
+            # counted the same wall clock twice: 3 Terminal-Bench tasks read as
+            # 103 turns over 591.9 s against 284.5 s of real task wall, halving
+            # the reason-phase share to 32%. Phase spans alone sum to the task.
+            _phase = _p.get("phase")
+            if not _phase:
+                continue
+            # Task = the span_id with its phase segment stripped. The old
+            # "first two segments" rule made every SWE-bench phase its own task
+            # (60 "tasks" for one repo) because those span_ids carry no
+            # benchmark prefix: they are "<task>/<phase>", not
+            # "<benchmark>/<task>/<phase>".
+            _task_key = _sid.rsplit("/", 1)[0]
             if _task_key not in _tasks_map:
                 _tasks_map[_task_key] = {"turns": 0, "llm_turns": 0, "cmd_turns": 0,
                                          "total_dur_ms": 0, "llm_dur_ms": 0, "cmd_dur_ms": 0,
@@ -1998,7 +2148,6 @@ elif demo_page in ("Terminal-Bench::Hardware Analysis", "Tau-Bench::Hardware Ana
             _dur_ms = _p.get("duration_us", 0) / 1000
             _tm["turns"] += 1
             _tm["total_dur_ms"] += _dur_ms
-            _phase = _p.get("phase", "")
             if _phase == "reason" or "llm" in _sid:
                 _tm["llm_turns"] += 1
                 _tm["llm_dur_ms"] += _dur_ms
@@ -2028,7 +2177,16 @@ elif demo_page in ("Terminal-Bench::Hardware Analysis", "Tau-Bench::Hardware Ana
         _kc5.metric("LLM Calls", sum(t["llm_turns"] for t in _tasks_map.values()))
         _kc6.metric("Tool Calls", sum(t["cmd_turns"] for t in _tasks_map.values()))
         _llm_pct = (_total_llm_dur / _total_dur * 100) if _total_dur > 0 else 0
-        _kc7.metric("LLM Time %", f"{_llm_pct:.0f}%")
+        _kc7.metric(
+            "Reason-phase wall %", f"{_llm_pct:.0f}%",
+            help=(
+                "`reason` phase wall clock as a share of ALL phase wall clock "
+                f"({_total_dur/1000:.1f} s across {_total_turns} phase spans in "
+                f"{_n_tasks} task(s)) — a wall-clock share, not CPU work, and the "
+                "driver's blocking time on a remote HTTPS call rather than work "
+                "done on any device."
+            ),
+        )
         _avg_turns = _total_turns / _n_tasks if _n_tasks else 0
         _kc8.metric("Avg Turns/Task", f"{_avg_turns:.1f}")
 
@@ -2117,7 +2275,7 @@ elif demo_page in ("Terminal-Bench::Hardware Analysis", "Tau-Bench::Hardware Ana
             "Intel-only agentsysperf-emon plugin (Intel host + SEP driver)."
         )
         st.markdown("---")
-        st.markdown("### 5-Step EMON Pipeline")
+        st.markdown("### 5-Step EMON Pipeline (reference — not runnable here)")
         st.code("""
     ┌──────────────────────────────────────────────────────────────┐
     │ Step 1: LOAD        Read pyEDP CSV into metric DataFrame     │
@@ -2220,7 +2378,7 @@ elif demo_page in ("Terminal-Bench::Hardware Analysis", "Tau-Bench::Hardware Ana
         st.markdown("---")
         st.markdown("### EmonAnalyzer — 5-Layer Analysis")
         try:
-            from src.protocols import MeasurementRecord
+            from agentsysperf.protocols import MeasurementRecord
             _analyzer = _emon_analyzer()
             if _analyzer is None:
                 st.info(
@@ -2328,8 +2486,9 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
             "across SKUs. ↔ the Density Study page does the multi-dimensional why."
         )
 
-        from src.storage.sqlite_store import SQLiteResultStore
-        from src.dashboard.scaling_views import (
+        from agentsysperf.home import sqlite_store_path, store_dsn
+        from agentsysperf.storage import open_store
+        from agentsysperf.dashboard.scaling_views import (
             limiting_factor_band_figure,
             bottleneck_heatstrip_figure,
             throughput_knee_figure,
@@ -2342,26 +2501,31 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
             per_task_profile_figure,
             resource_spectrum_figure,
             signature_compare_figure,
+            phase_latency_figure,
+            phase_growth_figure,
+            phase_traffic_figure,
+            phase_migration_rows,
+            phase_ranking_is_thin,
+            PHASE_THIN_N,
+            phase_caveat_text,
             BOTTLENECK_STYLE,
         )
 
-        # Resolve a store that HAS sweeps: canonical store first (read-only), then
-        # legacy /tmp dirs. Returns (store, [sweep rows newest-first]) or None.
+        # Resolve a store that HAS sweeps: the canonical store, read-only.
+        # Returns (store, [sweep rows newest-first]) or None.
+        _cs_unreachable = []                # the open's error, when _cs_find_store fails
+
         def _cs_find_store():
+            _db = sqlite_store_path()
+            if _db is not None and not _db.exists():  # no results.db yet: no sweeps
+                return None
             try:
-                _s = SQLiteResultStore.open(read_only=True)
+                _s = open_store(store_dsn(), read_only=True)
                 if _s.query_sweeps():
                     return _s, _s.query_sweeps()
-            except Exception:
-                pass
-            for _cand in [Path(f"{_TMP}/agentsysperf_sweep"), Path(f"{_TMP}/agentsysperf_sweep_dry")]:
-                if (_cand / "agentsysperf_results.db").exists():
-                    try:
-                        _s = SQLiteResultStore(_cand, read_only=True)
-                        if _s.query_sweeps():
-                            return _s, _s.query_sweeps()
-                    except Exception:
-                        pass
+            except Exception as _e:
+                _store_unreachable(_e)
+                _cs_unreachable.append(_e)  # still None below: no sweeps to show
             return None
 
         # Is a sweep synthetic (--dry-run) vs measured? Prefer the persisted
@@ -2407,7 +2571,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                 f"<div style='background:{color}1a;border-left:5px solid {color};"
                 f"padding:10px 14px;border-radius:4px;margin:6px 0'>"
                 f"<b style='color:{color}'>Bottleneck: {label}</b> — "
-                f"verdict <code>{v['verdict']}</code> · confidence {v['confidence']:.0%}</div>",
+                f"verdict <code>{v['verdict']}</code> · rule confidence {v['confidence']:.0%}</div>",
                 unsafe_allow_html=True,
             )
             if knee:
@@ -2428,7 +2592,9 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
 
         _cs_found = _cs_find_store()
 
-        if _cs_found is None:
+        if _cs_unreachable:
+            pass                            # the store could not be opened; shown above
+        elif _cs_found is None:
             st.info(
                 "No concurrency sweep found. Run:\n\n"
                 "```\nagentsysperf sweep run --dry-run\n```\n\n"
@@ -2493,7 +2659,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                 # looked identical to one that pegged its cores.
                 st.markdown("#### What this workload does to the hardware")
 
-                from src.analyzers.task_signature import (
+                from agentsysperf.analyzers.task_signature import (
                     signature_for_sweep, explain, COMPONENTS, PROVENANCE,
                 )
                 _sig = signature_for_sweep(d["points"])
@@ -2701,6 +2867,57 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                                 bottleneck=d["bottleneck"], knee=d["knee"]),
                             use_container_width=True)
 
+                # ── Where saturation lands (phase × density) ─────────────────
+                # The charts above say WHEN throughput flattens. On a multinode
+                # setup that is only half the answer: the same knee can come from
+                # the control plane (claiming/releasing pods) or from the data
+                # path (router -> CNI -> exec), and the fix is different. These
+                # views put both on the density axis.
+                _ph_rows = phase_migration_rows(d["points"],
+                                                knee_density=(d["knee"] or {}).get("density"))
+                if _ph_rows:
+                    st.markdown("#### Where the saturation lands (per phase)")
+                    _absorb = next((r["Phase"] for r in _ph_rows
+                                    if r["Absorbs saturation"]), None)
+                    # The growth ranking divides by each phase's lowest-density
+                    # value. admit/commit are timed ONCE per worker, so the
+                    # 1-agent cell times a pod claim exactly once — a base that
+                    # can move by more than the effect being ranked. Say so
+                    # rather than printing the multiplier as if it were settled.
+                    _ph_thin = phase_ranking_is_thin(d["points"])
+                    if _absorb:
+                        st.markdown(
+                            f"Across the swept range, **{_absorb}** degrades most "
+                            f"({max(r['Growth ×'] or 0 for r in _ph_rows):.2f}× its "
+                            f"own latency at the lowest density). That is a ranking "
+                            f"of measured growth, not a causal claim — but it is "
+                            f"where a fix should be aimed first."
+                        )
+                        if _ph_thin:
+                            st.warning(
+                                f"Ranking is provisional: {_ph_thin} — that phase's "
+                                f"baseline rests on fewer than "
+                                f"{PHASE_THIN_N} timings (admit/commit happen once "
+                                f"per worker, so a 1-agent cell times them once). "
+                                f"The multiplier above can move by more than the "
+                                f"difference it is ranking; replicate the low-density "
+                                f"cells before quoting it.",
+                                icon="⚠️")
+                    st.plotly_chart(
+                        phase_growth_figure(d["points"],
+                                            knee_density=(d["knee"] or {}).get("density")),
+                        use_container_width=True)
+                    st.plotly_chart(
+                        phase_latency_figure(d["points"],
+                                             knee_density=(d["knee"] or {}).get("density")),
+                        use_container_width=True)
+                    st.dataframe(_ph_rows, use_container_width=True, hide_index=True)
+                    st.plotly_chart(phase_traffic_figure(d["points"]),
+                                    use_container_width=True)
+                    _ph_caveat = phase_caveat_text(d["points"])
+                    if _ph_caveat:
+                        st.caption(_ph_caveat)
+
                 # Per-task — explicit empty-state instead of silent omission.
                 st.markdown("#### Per-Task Profile")
                 if d["per_task"]:
@@ -2759,7 +2976,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                     _row("efficiency (work/core)", _ka.get("efficiency_at_knee"), _kb.get("efficiency_at_knee")),
                     _row("p95 @ knee (s)", _ka.get("p95_at_knee"), _kb.get("p95_at_knee")),
                     _row("bottleneck", A["bottleneck"], B["bottleneck"]),
-                    _row("confidence", A["verdict"]["confidence"] if A["verdict"] else None,
+                    _row("rule confidence", A["verdict"]["confidence"] if A["verdict"] else None,
                          B["verdict"]["confidence"] if B["verdict"] else None),
                 ]
                 st.markdown("#### Comparison")
@@ -2800,7 +3017,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                 # both sit at 1.0 and the difference collapses. What remains is
                 # the genuine difference in HOW they approach it.
                 st.markdown("#### Task signature comparison")
-                from src.analyzers.task_signature import (
+                from agentsysperf.analyzers.task_signature import (
                     signature_for_sweep as _sfs, explain as _sexp,
                 )
                 _sa, _sb = _sfs(A["points"]), _sfs(B["points"])
@@ -2850,7 +3067,8 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
         if _cs_found is not None:
             if _cs_sweeps:
                 _chw_sweep_id = _cs_sweeps[0].get("sweep_id")
-            _chw_sweep_dirs.insert(0, _cs_store.output_dir)
+            from agentsysperf.home import agentsysperf_home
+            _chw_sweep_dirs.insert(0, agentsysperf_home())
 
         for _chw_dir in _chw_sweep_dirs:
             if not _chw_dir.exists():
@@ -3039,15 +3257,16 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
     with _scaling_tab_ds:
         st.markdown("""
         Measures how per-agent throughput degrades as **absolute agent count** rises
-        on shared CPU resources, swept across NUMA placements and phase mixes (with
-        EMON TMA). One shared vLLM server + N concurrent agents, NUMA-aware pinning.
+        on shared CPU resources, swept across NUMA placements and phase mixes.
+        One shared vLLM server + N concurrent agents, NUMA-aware pinning.
         """)
 
         # Architecture diagram — detect platform dynamically
         try:
-            from src.platform.detect import detect_platform
-            _plat = detect_platform()
-            _plat_name = f"{_plat.microarchitecture} ({_plat.physical_cores}C, {_plat.numa_nodes} NUMA)"
+            from agentsysperf.platform.detect import detect_platform
+            _arch_plat = detect_platform()
+            _plat_name = (f"{_arch_plat.microarchitecture} ({_arch_plat.physical_cores}C, "
+                          f"{_arch_plat.numa_nodes} NUMA)")
         except Exception:
             _plat_name = "Detected Platform"
 
@@ -3060,15 +3279,15 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
     │                                  │                                  │
     │   ┌──────────┐  ┌──────────┐    │   ┌──────────────────┐           │
     │   │ Agent 1  │  │ Agent 2  │    │   │ Orchestrator     │           │
-    │   │ (cpuset) │  │ (cpuset) │    │   │ EMON collector   │           │
-    │   │  ...     │  │  ...     │    │   │ pyEDP post-proc  │           │
-    │   │ Agent N  │  │          │    │   │ PhaseProfiler    │           │
+    │   │ (cpuset) │  │ (cpuset) │    │   │ PhaseProfiler    │           │
+    │   │  ...     │  │  ...     │    │   │ L1/L3 telemetry  │           │
+    │   │ Agent N  │  │          │    │   │                  │           │
     │   └──────────┘  └──────────┘    │   └──────────────────┘           │
     └──────────────────────────────────┴──────────────────────────────────┘
         """, language="text")
         st.caption(
             f"Current host: **{_plat_name}**. Each agent is pinned to a cpuset; "
-            f"the orchestrator + EMON collection runs on reserved cores. "
+            f"the orchestrator and telemetry collection run on reserved cores. "
             f"Run `python -m experiments.scaling.run_experiment --quick` to populate."
         )
 
@@ -3102,7 +3321,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                     _scaling_data = json.loads(_all_results_file.read_text())
                     _scaling_plots_dir = _sdir / "plots"
                     break
-                except Exception:
+                except Exception:  # an unreadable candidate is skipped; the next one is tried  # nosec B110
                     pass
             # Also check per-config results.json
             if _sdir.exists() and not _scaling_data:
@@ -3112,7 +3331,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                     for _rf in _per_config:
                         try:
                             _scaling_data.append(json.loads(_rf.read_text()))
-                        except Exception:
+                        except Exception:  # an unreadable candidate is skipped; the next one is tried  # nosec B110
                             pass
                     if _scaling_data:
                         _scaling_plots_dir = _sdir / "plots"
@@ -3343,7 +3562,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                     _hw_report = json.loads(_report_file.read_text())
                     _hw_results_dir = _cand
                     break
-                except Exception:
+                except Exception:  # an unreadable candidate is skipped; the next one is tried  # nosec B110
                     pass
             # Check subdirectories (timestamped runs)
             if _cand.exists():
@@ -3353,7 +3572,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                             _hw_report = json.loads((_subdir / "analysis_report.json").read_text())
                             _hw_results_dir = _subdir
                             break
-                        except Exception:
+                        except Exception:  # an unreadable candidate is skipped; the next one is tried  # nosec B110
                             pass
                     elif _subdir.is_dir() and (_subdir / "all_results.json").exists():
                         try:
@@ -3363,7 +3582,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
                             _hw_report = generate_report(_analysis)
                             _hw_results_dir = _subdir
                             break
-                        except Exception:
+                        except Exception:  # an unreadable candidate is skipped; the next one is tried  # nosec B110
                             pass
                 if _hw_report:
                     break
@@ -3951,7 +4170,12 @@ elif demo_page == "Observability::Grafana Dashboard":
     grafana_url = f"http://{_HOST}:3000/d/agentsysperf-main/agentsysperf-benchmark-dashboard"
 
     st.markdown(f"### [Click here to open Grafana Dashboard]({grafana_url})")
-    st.caption("No login required: the shipped Grafana config enables anonymous access (GF_AUTH_DISABLE_LOGIN_FORM=true).")
+    st.caption(
+        "No login: `monitoring/run-native.sh` starts Grafana with "
+        "`GF_AUTH_ANONYMOUS_ENABLED=true`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Admin` and "
+        "`GF_AUTH_DISABLE_LOGIN_FORM=true`. There is no admin/agentsysperf "
+        "credential to type — the form is gone."
+    )
 
     st.markdown("---")
     st.markdown("### Architecture")
@@ -3960,10 +4184,16 @@ AgentSysPerf Benchmark Run
         │
         ▼
 ┌──────────────────────┐
-│  Metrics Server      │  ← localhost:9101/metrics
-│  (Prometheus format) │
+│  PrometheusExporter  │  HTTP POST (push), not scraped.
+│  (text exposition)   │  Nothing listens on :9101.
 └──────────┬───────────┘
-           │ scrape every 5s
+           │ push per run: /metrics/job/agentsysperf/...
+           ▼
+┌──────────────────────┐
+│  Pushgateway         │  ← localhost:9091
+│  (holds last push)   │
+└──────────┬───────────┘
+           │ scraped every 5s (job_name: pushgateway)
            ▼
 ┌──────────────────────┐
 │  Prometheus          │  ← localhost:9090
@@ -3993,62 +4223,14 @@ AgentSysPerf Benchmark Run
     st.dataframe(metrics_table, use_container_width=True)
 
     st.markdown("---")
-    st.info("**Stack**: AgentSysPerf → Prometheus (scrape :9101/metrics every 5s) → Grafana (auto-provisioned dashboard). Zero manual wiring.")
-
-
-elif demo_page == "Workflows::Spec Decode Workflow":
-    st.title("Speculative Decoding Workflow")
-    st.markdown("End-to-end: measure → detect bottleneck → map solution → apply → verify")
-
-    # Flow diagram
-    st.markdown("""
-    ```
-    ┌─────────────────────────────────────────────────────────────────┐
-    │ 1. MEASURE    Run vLLM decode_batch1                            │
-    │               → IPC=0.8, cache miss=94%, RSS=14GB               │
-    ├─────────────────────────────────────────────────────────────────┤
-    │ 2. DETECT     MemoryBandwidthAnalyzer                           │
-    │               → weight_streaming pattern (92% confidence)       │
-    ├─────────────────────────────────────────────────────────────────┤
-    │ 3. MAP        Solution registry                                 │
-    │               → Speculative Decoding, Quantization, Sharding    │
-    ├─────────────────────────────────────────────────────────────────┤
-    │ 4. APPLY      DFlash SD (vllm PR #44029)                        │
-    │               → --speculative-method=dflash --num-spec-tokens=8 │
-    ├─────────────────────────────────────────────────────────────────┤
-    │ 5. VERIFY     Re-measure with AgentSysPerf                         │
-    │               → IPC: 0.8 → 1.9 | Throughput: 19 → 55 tok/s     │
-    └─────────────────────────────────────────────────────────────────┘
-    ```
-    """)
-
-    st.markdown("### vLLM Benchmark Tasks")
-
-    from src.benchmarks.vllm_inference import VLLMInferenceAdapter
-    adapter = VLLMInferenceAdapter(model="meta-llama/Llama-3.1-8B-Instruct", speculative_model="meta-llama/Llama-3.2-1B-Instruct")
-    tasks = list(adapter.list_tasks())
-    adapter.teardown()
-
-    task_data = [{"Task": t.id, "Category": t.category, "Method": t.extra.get("spec_method", "-"), "Description": t.extra["description"][:80]} for t in tasks]
-    st.dataframe(task_data, use_container_width=True)
-
-    st.markdown("---")
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("### Before (Baseline)")
-        st.metric("IPC", "0.8", delta=None)
-        st.metric("Cache Miss", "94%")
-        st.metric("Throughput", "19 tok/s")
-        st.metric("Pattern", "weight_streaming")
-    with col2:
-        st.markdown("### After (DFlash SD)")
-        st.metric("IPC", "1.9", delta="+137%")
-        st.metric("Cache Miss", "94%", delta="same (expected)")
-        st.metric("Throughput", "55 tok/s", delta="+189%")
-        st.metric("Acceptance Rate", "25%")
-
-    st.info("DFlash SD (PR #44029): self-speculative on CPU, no draft model needed. Verifies 3+ tokens per weight load.")
+    st.info(
+        "**Stack**: AgentSysPerf **pushes** to Pushgateway `:9091` after a run "
+        "(`scripts/push_to_prometheus.py`), Prometheus `:9090` scrapes the "
+        "gateway every 5 s, Grafana `:3000` reads Prometheus. Nothing scrapes "
+        "AgentSysPerf and nothing listens on `:9101`. Consequence of the push "
+        "model: **every sample carries the scrape timestamp, not the span's** — "
+        "these panels show the last push per run, never a run's real timeline."
+    )
 
 
 elif demo_page == "Platform::Architecture":
@@ -4077,7 +4259,7 @@ elif demo_page == "Platform::Architecture":
 |-------|-----------------|--------|
 | `l1_subspan` | CPU time, RSS, threads | ✅ |
 | `l3_perf` | IPC, cache miss, branches | ✅ |
-| `emon` | Full TMA via Intel EMON/pyEDP | ✅ |
+| `emon` | Full TMA via Intel EMON/pyEDP | plugin (`agentsysperf-emon`) |
 | `perfspect` | TMA breakdown | ✅ |
 """)
 
@@ -4092,7 +4274,6 @@ elif demo_page == "Platform::Architecture":
 | `cpu_bound` | Core vs memory bottleneck |
 | `cache` | L3 residency |
 | `memory_leak` | RSS growth |
-| `memory_bandwidth` | 6 patterns + 11 solutions |
 | `emon_analyzer` | 7-layer TMA pipeline + findings |
 | `phase_profiler` | Agentic phase decomposition |
 | `breakdown` | Per-task attribution |
@@ -4105,7 +4286,7 @@ elif demo_page == "Platform::Architecture":
 |----------|--------|
 | Prometheus | Push or scrape mode |
 | Grafana | Auto-provisioned dashboard |
-| SQLite | Local result store |
+| SQLite / PostgreSQL | Result store (SQLite unless a DSN names PostgreSQL) |
 | PowerPoint | Xeon report generator |
 """)
 
@@ -4129,14 +4310,13 @@ my_benchmark = "my_pkg:MyBenchmarkAdapter"
 elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendations", "SWE-Bench::Recommendations"):
     st.title(f"{_nav_section}: Recommendations")
     st.markdown(
-        "Consolidated optimization and hardware recommendations derived from "
-        "**Bottleneck Analysis**, **EMON TMA Analysis**, and **Phase Profiler** findings."
+        "Consolidated optimization recommendations derived from "
+        "**EMON TMA Analysis** and **Phase Profiler** findings."
     )
 
     # ─── Gather findings from all analysis layers ─────────────────────
     _rec_emon_findings = []
     _rec_phase_findings = []
-    _rec_bottleneck_findings = []
     _rec_workload_class = "unknown"
 
     # EMON findings (store-first, legacy fallback)
@@ -4159,7 +4339,7 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
 
     if _rec_emon_csv:
         try:
-            from src.protocols import MeasurementRecord
+            from agentsysperf.protocols import MeasurementRecord
             _ea = _emon_analyzer()
             _er_results = (
                 list(_ea.analyze([MeasurementRecord(span_id="rec", layer="emon", payload={"csv_path": str(_rec_emon_csv)})]))
@@ -4177,8 +4357,8 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
                         "fix": _rc["fix"],
                         "gain": _rc["gain_range"],
                     })
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 — the page renders without them
+            _log.warning("could not derive the EMON recommendations", exc_info=True)
 
     # Phase Profiler findings (store-first, legacy fallback)
     _PHASE_FALLBACK_DIRS_REC = {
@@ -4193,8 +4373,8 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
 
     if _rec_phase_raw:
         try:
-            from src.analyzers.phase_profiler import PhaseProfiler
-            from src.protocols import MeasurementRecord
+            from agentsysperf.analyzers.phase_profiler import PhaseProfiler
+            from agentsysperf.protocols import MeasurementRecord
             _records = [MeasurementRecord(span_id=r["span_id"], layer=r["layer"], payload=r["payload"]) for r in _rec_phase_raw]
             _pp = PhaseProfiler()
             _pp_results = list(_pp.analyze(_records))
@@ -4251,30 +4431,12 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
                             "fix": "Replace busy-wait with epoll/event-driven I/O",
                             "gain": "5-15%",
                         })
-        except Exception:
-            pass
-
-    # Bottleneck Analysis findings (Terminal-Bench only has this currently)
-    if _nav_section == "Terminal-Bench":
-        try:
-            _bn_analysis = load_analysis()
-            for _item in _bn_analysis:
-                if _item["verdict"] != "no_memory_bottleneck":
-                    for _s in _item.get("solutions", []):
-                        _rec_bottleneck_findings.append({
-                            "source": "Bottleneck",
-                            "severity": "HIGH",
-                            "category": _s.get("category", "memory"),
-                            "headline": f"{_item['task']}: {_item['verdict']}",
-                            "fix": _s["name"],
-                            "gain": _s.get("impact", "N/A"),
-                        })
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 — the page renders without them
+            _log.warning("could not derive the phase recommendations", exc_info=True)
 
     # ─── Severity ordering ────────────────────────────────────────────
     _sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
-    _all_findings = _rec_emon_findings + _rec_phase_findings + _rec_bottleneck_findings
+    _all_findings = _rec_emon_findings + _rec_phase_findings
     _all_findings.sort(key=lambda f: _sev_order.get(f["severity"], 5))
 
     if not _all_findings:
@@ -4410,160 +4572,3 @@ elif demo_page in ("Terminal-Bench::Recommendations", "Tau-Bench::Recommendation
         },
     ]
     st.dataframe(_orch_optimizations, use_container_width=True, hide_index=True)
-
-    # ═══════════════════════════════════════════════════════════════════
-    # SECTION 2: HW Recommendation
-    # ═══════════════════════════════════════════════════════════════════
-    st.markdown("---")
-    st.header("HW Recommendation")
-    st.markdown(
-        "CPU and platform configuration recommendations based on workload "
-        "characteristics observed during benchmark execution."
-    )
-
-    # Determine recommendation based on workload class and findings
-    _is_memory_bound = any(f["category"] in ("memory", "bandwidth", "latency") for f in _all_findings)
-    _is_compute_bound = any(f["category"] in ("compute", "tma", "retiring") for f in _all_findings)
-    _is_io_bound = any(f["category"] in ("io", "ddio") for f in _all_findings)
-    _has_coherency = any(f["category"] in ("coherency", "false_sharing") for f in _all_findings)
-
-    st.subheader("Recommended CPU Configuration")
-
-    # Build SKU recommendation
-    _sku_rec = {
-        "Parameter": [],
-        "Recommendation": [],
-        "Rationale": [],
-    }
-
-    # Core count
-    _sku_rec["Parameter"].append("SKU / Core Count")
-    if _rec_workload_class in ("agentic", "latency"):
-        _sku_rec["Recommendation"].append("Xeon 6900P series (96+ cores)")
-        _sku_rec["Rationale"].append("Agentic workloads scale with core count for concurrent agent execution")
-    elif _is_memory_bound:
-        _sku_rec["Recommendation"].append("Xeon 6900E series (144 cores, efficiency)")
-        _sku_rec["Rationale"].append("Memory-bound workloads benefit from more memory channels per core")
-    else:
-        _sku_rec["Recommendation"].append("Xeon 6700P series (64-86 cores)")
-        _sku_rec["Rationale"].append("Balanced compute/memory for mixed workloads")
-
-    # Memory configuration
-    _sku_rec["Parameter"].append("Memory Config")
-    if _is_memory_bound:
-        _sku_rec["Recommendation"].append("12 channels DDR5-5600 MCR, 2DPC")
-        _sku_rec["Rationale"].append("Maximum bandwidth for weight streaming and KV-cache")
-    else:
-        _sku_rec["Recommendation"].append("12 channels DDR5-4800, 1DPC")
-        _sku_rec["Rationale"].append("Sufficient bandwidth, lower cost")
-
-    # SNC configuration
-    _sku_rec["Parameter"].append("SNC Mode")
-    if _has_coherency or _rec_workload_class == "agentic":
-        _sku_rec["Recommendation"].append("SNC3 (3 sub-NUMA clusters)")
-        _sku_rec["Rationale"].append("Reduces cross-cluster snoops, improves LLC locality for pinned agents")
-    else:
-        _sku_rec["Recommendation"].append("SNC off (monolithic)")
-        _sku_rec["Rationale"].append("Simpler scheduling, no SNC migration overhead")
-
-    # Prefetcher
-    _sku_rec["Parameter"].append("HW Prefetcher")
-    _sku_rec["Recommendation"].append("DCU Streamer: ON, DCU IP: OFF for attention layers")
-    _sku_rec["Rationale"].append("Attention has stride-varying patterns; IP prefetcher pollutes LLC")
-
-    # THP
-    _sku_rec["Parameter"].append("Huge Pages")
-    _sku_rec["Recommendation"].append("1GB hugepages for model weights, 2MB THP for KV-cache")
-    _sku_rec["Rationale"].append("Reduces dTLB pressure for large allocations (>30GB model + cache)")
-
-    # Power
-    _sku_rec["Parameter"].append("Power Profile")
-    if _rec_workload_class in ("agentic", "latency"):
-        _sku_rec["Recommendation"].append("Performance bias: max frequency, C-states limited to C1")
-        _sku_rec["Rationale"].append("Latency-sensitive agentic workloads penalized by C-state exit latency")
-    else:
-        _sku_rec["Recommendation"].append("Balanced bias: EPB=7, C6 enabled")
-        _sku_rec["Rationale"].append("Throughput workloads tolerate wakeup latency; saves power between batches")
-
-    # CXL
-    _sku_rec["Parameter"].append("CXL Expansion")
-    if _is_memory_bound and _rec_workload_class == "agentic":
-        _sku_rec["Recommendation"].append("CXL 2.0 Type 3 memory (128-512 GB) for KV-cache overflow")
-        _sku_rec["Rationale"].append("Extended agent conversation history without DRAM capacity limit")
-    else:
-        _sku_rec["Recommendation"].append("Not required")
-        _sku_rec["Rationale"].append("DRAM capacity sufficient for current workload")
-
-    # I/O
-    _sku_rec["Parameter"].append("I/O & Network")
-    if _is_io_bound:
-        _sku_rec["Recommendation"].append("DDIO enabled, 100GbE with RDMA for distributed inference")
-        _sku_rec["Rationale"].append("I/O bound workload benefits from DDIO direct cache injection")
-    else:
-        _sku_rec["Recommendation"].append("Standard NVMe + 25GbE sufficient")
-        _sku_rec["Rationale"].append("Workload is not I/O constrained")
-
-    st.dataframe(_sku_rec, use_container_width=True, hide_index=True)
-
-    # Platform comparison
-    st.subheader("Platform Comparison for Agentic Workloads")
-    _platform_cmp = [
-        {
-            "Platform": "Granite Rapids (Xeon 6900P)",
-            "Cores": "96-128",
-            "LLC": "288-504 MB",
-            "Mem BW": "307 GB/s (12ch DDR5-5600 MCR)",
-            "Key Feature": "AMX, SNC3, P-core density",
-            "Best For": "High-concurrency agentic inference",
-        },
-        {
-            "Platform": "Granite Rapids (Xeon 6900E)",
-            "Cores": "128-144",
-            "LLC": "324-504 MB",
-            "Mem BW": "307 GB/s",
-            "Key Feature": "E-core efficiency, max density",
-            "Best For": "Throughput-oriented batch processing",
-        },
-        {
-            "Platform": "Emerald Rapids (Xeon 8592+)",
-            "Cores": "64",
-            "LLC": "320 MB",
-            "Mem BW": "307 GB/s (8ch DDR5-4800)",
-            "Key Feature": "Mature ecosystem, wide availability",
-            "Best For": "Existing deployments, moderate concurrency",
-        },
-        {
-            "Platform": "Clearwater Forest (Xeon 6P+E)",
-            "Cores": "288",
-            "LLC": "576 MB",
-            "Mem BW": "800+ GB/s (MCDIMM)",
-            "Key Feature": "3D stacked E-cores, max throughput",
-            "Best For": "Future: max-density agentic serving (2025+)",
-        },
-    ]
-    st.dataframe(_platform_cmp, use_container_width=True, hide_index=True)
-
-    # Workload-specific recommendation summary
-    st.subheader("Summary")
-    if _rec_workload_class == "agentic":
-        st.success(
-            "**Agentic workload detected.** Recommended: Xeon 6900P (96+ cores) with SNC3, "
-            "DDR5-5600 MCR, 1GB hugepages for model, and performance power profile. "
-            "Pin vLLM to NUMA 0-1, agents to NUMA 2 with 4 cores/agent."
-        )
-    elif _is_memory_bound:
-        st.info(
-            "**Memory-bound workload.** Recommended: Maximize memory bandwidth — "
-            "2DPC DDR5-5600, enable SNC for LLC locality, consider CXL for capacity. "
-            "Focus on quantization and speculative decoding to reduce memory pressure."
-        )
-    elif _is_compute_bound:
-        st.info(
-            "**Compute-bound workload.** Recommended: High-frequency P-core SKU, "
-            "AMX-accelerated inference, aggressive batching to amortize overheads."
-        )
-    else:
-        st.info(
-            "**Balanced workload.** Recommended: Standard Granite Rapids configuration "
-            "with SNC off, balanced power profile. Focus on software optimizations first."
-        )

@@ -28,6 +28,13 @@ agentsysperf run -b terminal-bench --tasks task-a,task-b \
   --record my_fixture.jsonl --model gpt-4o-mini
 ```
 
+Only replies are recorded: a model call the endpoint refused reaches the agent and is not
+written to the fixture. A trial whose last calls were refused therefore has no reply for
+that turn, and `--replay` misses the fixture there and stores the trial as an execution
+error. Where those refusals were the model's own limit after a command (a context-window
+or content-policy error), the record run scored the trial, as a live run does, so its
+record and its replay disagree.
+
 ## Replaying a recorded fixture
 
 ```bash

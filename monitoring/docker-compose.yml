@@ -15,7 +15,7 @@
 # Bring up:   docker compose -f monitoring/docker-compose.yml up -d
 # (If the compose plugin is unavailable, use monitoring/up.sh — same containers via docker run.)
 #
-# Then push data:   poetry run python scripts/push_to_prometheus.py
+# Then push data:   python scripts/push_to_prometheus.py
 # Open:             http://localhost:3000  ->  "AgentSysPerf Benchmark Dashboard"
 services:
   prometheus:

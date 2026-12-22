@@ -11,11 +11,12 @@
 per-task wall-clock cap so nothing runs away (last 'first-N' run hit 100+ min).
 
 Selects tasks BY NAME (not first-N), runs each under a hard timeout in a worker
-thread, captures L1 (duration/CPU/RSS) + L3 (IPC/cache/branch), stores to SQLite,
-runs analyzers, and writes measurement_records.json for the Prometheus exporter.
+thread, captures L1 (duration/CPU/RSS) + L3 (IPC/cache/branch), stores to the
+result store, runs analyzers, and writes measurement_records.json for the
+Prometheus exporter.
 
     export OPENAI_API_KEY=...   # never written to disk by this script
-    poetry run python scripts/run_tb2_dashboard_demo.py
+    python scripts/run_tb2_dashboard_demo.py
 """
 from __future__ import annotations
 
@@ -26,14 +27,15 @@ import concurrent.futures as cf
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
 
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
-from src.protocols import discover_measurements, discover_analyzers
-from src.runner import RunContext, track_span
-from src.storage.sqlite_store import SQLiteResultStore
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
+from agentsysperf.protocols import discover_measurements, discover_analyzers
+from agentsysperf.runner import RunContext, track_span
+from agentsysperf.home import store_dsn
+from agentsysperf.storage import open_store
 
 # 5 representative tasks across CPU profiles; includes a RAG task (mteb-retrieve).
 # Harbor filters on the fully-qualified name (org/name), so prefix all entries.
@@ -84,7 +86,7 @@ def main() -> int:
     invoker = LiteLLMAgentInvoker(model=MODEL, max_turns=MAX_TURNS, temperature=0.0)
     measurements = discover_measurements()
     analyzers = discover_analyzers()
-    store = SQLiteResultStore(output_dir=OUTPUT_DIR)
+    store = open_store(store_dsn())
     store.store_run_metadata(run_id=RUN_ID, metadata={
         "start_time": int(time.time()),
         "hardware_sku": "Intel Xeon Platinum 8592+",
@@ -93,7 +95,7 @@ def main() -> int:
     print(f"   measurements={list(measurements)}  analyzers={list(analyzers)}\n")
 
     print("2. Running (each task isolated, capped, records saved per-task)...\n")
-    # Pass RUN_ID so the RunContext, SQLite store, Prometheus labels, AND
+    # Pass RUN_ID so the RunContext, result store, Prometheus labels, AND
     # Langfuse traces all share ONE run_id — required for Phase-3 correlation
     # (otherwise RunContext auto-generates a different id than RUN_ID).
     ctx = RunContext(
@@ -166,7 +168,7 @@ def main() -> int:
     print(f"Passed: {passed}/{len(specs)}")
     print(f"Records by layer: {layers}")
     print(f"Verdicts: {len(analysis)}")
-    print(f"DB: {OUTPUT_DIR}/agentsysperf_results.db")
+    print(f"Store: {store.describe()}")
     print(f"Records JSON: {OUTPUT_DIR}/measurement_records.json")
     return 0
 

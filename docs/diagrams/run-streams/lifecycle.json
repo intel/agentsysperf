@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "run-streams: one task item inside a slot worker",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1060,
+      640
+    ]
+  },
+  "lanes": [
+    {
+      "id": "main",
+      "label": "Item phases"
+    },
+    {
+      "id": "outcome",
+      "label": "Non-fatal outcome"
+    },
+    {
+      "id": "exit",
+      "label": "Worker exit"
+    }
+  ],
+  "states": [
+    {
+      "id": "queued",
+      "type": "start",
+      "label": "Queued",
+      "sublabel": "(task, repeat)",
+      "lane": "main",
+      "col": 0,
+      "step": "01"
+    },
+    {
+      "id": "provisioning",
+      "type": "active",
+      "label": "Provisioning",
+      "sublabel": "env.start",
+      "lane": "main",
+      "col": 1,
+      "step": "02"
+    },
+    {
+      "id": "running",
+      "type": "active",
+      "label": "Running",
+      "sublabel": "agent + verifier",
+      "lane": "main",
+      "col": 2,
+      "step": "03",
+      "tag": "timeout_s"
+    },
+    {
+      "id": "persisting",
+      "type": "active",
+      "label": "Persisting",
+      "sublabel": "persist_run x2",
+      "lane": "main",
+      "col": 3,
+      "step": "04"
+    },
+    {
+      "id": "cleanup",
+      "type": "active",
+      "label": "Cleanup",
+      "sublabel": "backend.cleanup",
+      "lane": "main",
+      "col": 4,
+      "step": "05"
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "Failed or timed out",
+      "sublabel": "counted, not fatal",
+      "lane": "outcome",
+      "col": 0
+    },
+    {
+      "id": "aborted",
+      "type": "failure",
+      "label": "Run aborted",
+      "sublabel": "fatal result",
+      "lane": "exit",
+      "col": 1,
+      "tag": "all workers"
+    },
+    {
+      "id": "done",
+      "type": "success",
+      "label": "Worker done",
+      "sublabel": "None sentinel",
+      "lane": "exit",
+      "col": 2
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t-provision",
+      "from": "queued",
+      "to": "provisioning",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t-run",
+      "from": "provisioning",
+      "to": "running",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t-persist",
+      "from": "running",
+      "to": "persisting",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "straight"
+    },
+    {
+      "id": "t-cleanup",
+      "from": "persisting",
+      "to": "cleanup",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "straight"
+    },
+    {
+      "id": "t-next",
+      "from": "cleanup",
+      "to": "queued",
+      "label": "next item",
+      "route": "top-channel"
+    },
+    {
+      "id": "t-fail",
+      "from": "running",
+      "to": "failed",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight"
+    },
+    {
+      "id": "t-counted",
+      "from": "failed",
+      "to": "persisting",
+      "label": "counted"
+    },
+    {
+      "id": "t-store-fatal",
+      "from": "persisting",
+      "to": "aborted",
+      "variant": "security",
+      "label": "StoreError",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight",
+      "labelDy": 24
+    },
+    {
+      "id": "t-cleanup-fatal",
+      "from": "cleanup",
+      "to": "aborted",
+      "variant": "security",
+      "label": "CleanupError"
+    },
+    {
+      "id": "t-done",
+      "from": "cleanup",
+      "to": "done",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Fatal",
+      "items": [
+        "Store or cleanup errors abort every worker",
+        "Provision failures count as task failures"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Timeout",
+      "items": [
+        "fut.result returns but the thread keeps running",
+        "Its pods can appear after cleanup"
+      ]
+    }
+  ]
+}

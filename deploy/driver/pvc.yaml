@@ -1,0 +1,76 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# Durable storage for the containerized driver.
+#
+# SCOPE: these claims are about surviving a pod restart, not about concurrent writers.
+# A single RWO volume does that completely, so no ReadWriteMany is needed here. The
+# RWX gap only bites when `parallelism > 1` puts two pods on the volume at once. Do not
+# "fix" that here by reaching for Ceph; decide it when concurrent drivers need it.
+#
+# TWO CONSTRAINTS OF THIS StorageClass, both load-bearing:
+#
+#   reclaimPolicy: Delete       Deleting a PVC DESTROYS the results. Treat these as
+#                               create-only — never `kubectl delete pvc`, never
+#                               `state: absent` in automation. There is no snapshot
+#                               here and no volume expansion
+#                               (ALLOWVOLUMEEXPANSION=false), so a size change means
+#                               a new volume and a copy.
+#   WaitForFirstConsumer        The PV is provisioned on whichever node the first pod
+#                               lands on, and the PV then carries node affinity for
+#                               that node. So the FIRST scheduling decision silently
+#                               pins every later pod using this claim to that node.
+#                               That is what makes restart-persistence work at all,
+#                               and it is also why a driver image that can be
+#                               "scheduled anywhere" and a "durable" store pull in
+#                               opposite directions — a real tradeoff, not an
+#                               oversight. Placement affects every latency number,
+#                               so record the node with the run rather than
+#                               assuming it is stable across claims.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agentsysperf-results
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+  annotations:
+    agentsysperf.io/purpose: >-
+      SQLite system-of-record ($AGENTSYSPERF_HOME) plus artifacts. Deleting this
+      claim destroys measurement history; reclaimPolicy on local-path is Delete.
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      # Generous relative to need: the reference store is single-digit MB, but
+      # artifacts (PerfSpect CSVs, verifier output) accumulate per run and this class
+      # cannot be expanded later.
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agentsysperf-harbor-cache
+  namespace: agent-sandbox-system
+  labels:
+    app.kubernetes.io/managed-by: agentsysperf
+  annotations:
+    agentsysperf.io/purpose: >-
+      harbor task registry cache, reached via $HOME/.cache/harbor. Separate from the
+      results claim because it is reproducible: losing it costs a re-download, not
+      data. That difference is why it is not one volume.
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: local-path
+  resources:
+    requests:
+      # The host's populated cache is ~80 MB for the legacy registry; the package
+      # registry pulls sha256-pinned datasets that are much larger, so leave room.
+      storage: 10Gi

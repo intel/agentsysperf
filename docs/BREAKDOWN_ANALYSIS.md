@@ -13,9 +13,10 @@ AgentSysPerf's breakdown analysis provides time/resource attribution across thre
 The agent loop emits hierarchical sub-spans automatically when `run_context` is passed:
 
 ```python
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.runner import RunContext, track_span
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.protocols import discover_measurements
+from agentsysperf.runner import RunContext, track_span
 
 ctx = RunContext(measurements=discover_measurements().values(), output_dir=output_dir)
 
@@ -28,7 +29,7 @@ with ctx:
 ### 2. Analyze results
 
 ```bash
-poetry run agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_phase_b
+agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_phase_b
 ```
 
 ### 3. Read breakdown verdict
@@ -133,8 +134,8 @@ Orchestration captures:
 
 ```bash
 export OPENAI_API_KEY=sk-...
-poetry run python examples/run_terminal_bench_tb2.py --limit 10 --model gpt-4o-mini
-poetry run agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_tb2
+python examples/run_terminal_bench_tb2.py --limit 10 --model gpt-4o-mini
+agentsysperf analyze /tmp/agentsysperf_scratch/terminal_bench_tb2
 ```
 
 **Expected results (gpt-4o-mini hosted):**
@@ -166,7 +167,7 @@ with track_span(ctx, cmd_span_id, kind="execution", node_id=f"cmd_{turn_idx}"):
 
 ### BreakdownAnalyzer
 
-`src/analyzers/breakdown.py`:
+`src/agentsysperf/analyzers/breakdown.py`:
 - Input: L1 measurement records (all spans)
 - Output: Per-task breakdown verdict with evidence
 

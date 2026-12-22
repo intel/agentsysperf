@@ -1,0 +1,112 @@
+#!/bin/bash
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# `docker` -> nerdctl shim, so run-streams and harbor's compose backend work on a
+# containerd-only node (the cluster nodes run containerd 1.7.x and no Docker).
+#
+# Four things are load-bearing:
+#
+#   * sudo — nerdctl needs the root containerd socket; rootless containerd is not
+#     set up here (/run/user/<uid>/containerd-rootless does not exist).
+#   * sudo -E — harbor passes PREBUILT_IMAGE_NAME to `docker compose` through the
+#     subprocess ENVIRONMENT, not the argv. Plain `sudo` strips it, compose then
+#     interpolates `image: ${PREBUILT_IMAGE_NAME}` to the empty string, and every
+#     up/down fails with 'service "main" has neither an image nor a build
+#     context'. Docker never hits this because it is not invoked through sudo.
+#   * --namespace agentsysperf — keeps every container, image and network out of
+#     the "k8s.io" namespace, so nothing here can touch cluster workloads.
+#   * --wait is dropped — nerdctl 1.7.7 `compose up` does not implement it (only
+#     --build/--no-build/--scale/--remove-orphans/... ). harbor calls
+#     `compose up --detach --wait`. Dropping it means we return once containers
+#     are started rather than once healthchecks pass; TB2 task services declare
+#     no healthcheck, so the two coincide here. Re-check this if a task ever adds
+#     one, because then the agent could exec into a not-yet-ready container.
+#
+#   * -T is INJECTED into `compose exec` — and this one decides whether the path
+#     works at all. `nerdctl compose exec` allocates a pseudo-TTY by default, and
+#     harbor only passes --no-TTY for sidecar services, never for `main`
+#     (harbor/environments/docker/docker.py:1146-1178). With stdout captured, as
+#     every caller here does, nerdctl reaches console.Current() on a pipe and
+#     *panics*:
+#
+#         panic: provided file is not a console
+#         goroutine 1 [running]: github.com/containerd/console.Current() ...
+#
+#     It exits 2 with the Go traceback on STDOUT, so the failure arrives looking
+#     like command output. Nothing raises. Measured consequence before this fix:
+#     every exec on the Docker path failed — the cgroup and /proc/net/dev reads
+#     returned None ("unreadable for every span" in measurement_coverage) AND the
+#     agent's own tool calls got a panic trace instead of a shell, so a run
+#     completed with exit 0 and scored reward 0.0 without ever executing a
+#     command. Docker never hits it because `docker compose exec` detects a
+#     non-terminal stdout itself.
+#
+# Known gap left alone: `nerdctl system df` does not exist, so
+# _docker_storage_stats() records an error string instead of storage usage. That
+# path is non-fatal by construction (orchestrator.py:313).
+args=()
+is_compose=0
+saw_exec=0
+has_no_tty=0
+for arg in "$@"; do
+  [[ "$arg" == "compose" ]] && is_compose=1
+  [[ "$arg" == "exec" ]] && saw_exec=1
+  [[ "$arg" == "-T" || "$arg" == "--no-TTY" ]] && has_no_tty=1
+done
+for arg in "$@"; do
+  [[ "$arg" == "--wait" ]] && continue
+  args+=("$arg")
+  # Insert immediately after the `exec` verb: compose flags must precede SERVICE,
+  # and everything after SERVICE belongs to the command being run in the
+  # container — appending there would pass -T to the task's own shell.
+  if [[ "$arg" == "exec" && $is_compose -eq 1 && $has_no_tty -eq 0 ]]; then
+    args+=("-T")
+    has_no_tty=1
+  fi
+done
+# `compose exec` with NO stdin data is rewritten to a plain `nerdctl exec` without -i.
+# nerdctl 1.7.7 attaches stdin on every `compose exec` (it has no -i/--interactive
+# switch) and never forwards EOF into the container: with stdin=/dev/null, or even an
+# empty pipe, a command that reads stdin to EOF blocks forever. Measured: `nerdctl exec
+# -i <ctr> sed -n 1p </dev/null` hangs (15 s timeout), without -i it returns in 0.12 s.
+# In TB2 this hit custom-memory-heap-crash on every Docker run: its `sed ... $(grep ...)`
+# gets no file when the grep matches nothing, reads stdin, and burns the 120 s command
+# timeout -- 125 s of a 156 s task -- where the k8s runtime, which gives commands no
+# stdin, returns in 2.5 s. harbor passes stdin=DEVNULL unless it is uploading data
+# (docker.py:632), so /dev/null on fd 0 means "no input"; uploads keep compose exec.
+# Container name follows compose: <project>-<service>-<index>.
+if [[ $is_compose -eq 1 && $saw_exec -eq 1 && "$(readlink -f /proc/$$/fd/0)" == /dev/null ]]; then
+  project="" index=1 i=0 n=${#args[@]} pre=() service=""
+  while (( i < n )); do
+    a="${args[i]}"
+    case "$a" in
+      -p|--project-name) project="${args[i+1]}"; ((i+=2)); continue ;;
+      --project-name=*) project="${a#*=}" ;;
+      exec) ((i++)); break ;;
+    esac
+    ((i++))
+  done
+  while (( i < n )); do
+    a="${args[i]}"
+    case "$a" in
+      -T|--no-TTY) ;;
+      --index) index="${args[i+1]}"; ((i++)) ;;
+      --index=*) index="${a#*=}" ;;
+      -e|--env|-w|--workdir|-u|--user) pre+=("$a" "${args[i+1]}"); ((i++)) ;;
+      -*) pre+=("$a") ;;
+      *) service="$a"; ((i++)); break ;;
+    esac
+    ((i++))
+  done
+  if [[ -n "$project" && -n "$service" ]]; then
+    exec sudo -E /usr/local/bin/nerdctl --namespace agentsysperf exec "${pre[@]}" \
+      "${project}-${service}-${index}" "${args[@]:i}"
+  fi
+fi
+exec sudo -E /usr/local/bin/nerdctl --namespace agentsysperf "${args[@]}"

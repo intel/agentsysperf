@@ -16,7 +16,7 @@ Two outputs:
      monitoring/grafana/dashboards/ so the stack auto-loads it.
 
 Usage:
-    poetry run python scripts/push_to_prometheus.py \
+    python scripts/push_to_prometheus.py \
         [--records /tmp/agentsysperf_results/measurement_records.json] \
         [--run-id simple_demo] \
         [--pushgateway http://localhost:9091]
@@ -30,9 +30,9 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
 
-from src.exporters import GrafanaDashboardGenerator, PrometheusExporter
+from agentsysperf.exporters import GrafanaDashboardGenerator, PrometheusExporter
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -42,6 +42,23 @@ import tempfile
 _TMP = tempfile.gettempdir()
 
 DASHBOARD_DIR = REPO / "monitoring" / "grafana" / "dashboards"
+
+
+def local_sku() -> str:
+    """CPU model of THIS box, for the `sku` label.
+
+    This was hardcoded to "Xeon-EMR-8592+" and stamped onto every series, so on
+    the GNR cluster every panel advertised the wrong part. Read it instead —
+    a label nobody can verify is worse than no label. Override with --sku when
+    the measured node is not the one running this script.
+    """
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return "unknown"
 
 
 def emit_dashboard() -> Path:
@@ -57,21 +74,22 @@ def emit_dashboard() -> Path:
     return out
 
 
-def push_from_store(run_id: str, pushgateway: str, dsn: str | None) -> int:
-    """Push a run's metrics by reading the canonical ResultStore (P7, opt-in).
+def push_from_store(run_id: str, pushgateway: str, dsn: str | None, sku: str) -> int:
+    """Push a run's metrics by reading the canonical ResultStore (opt-in).
 
     Reuses export_run_from_store, so the exposition text is byte-identical to the
     JSON path — same metric names, labels, task_id/workload derivation, and the
     phase rollup from verdicts/spans. The legacy --records JSON path stays the
-    DEFAULT; this is opt-in via --from-store until P10 proves parity and flips
-    start.sh.
+    DEFAULT; this is opt-in via --from-store until the parity gate
+    (scripts/verify_backfill_parity.py) passes and start.sh flips.
     """
-    from src.storage.sqlite_store import SQLiteResultStore
-    store = SQLiteResultStore.open(dsn=dsn, read_only=True)
+    from agentsysperf.home import store_dsn
+    from agentsysperf.storage import open_store
+    store = open_store(dsn or store_dsn(), read_only=True)
     exporter = PrometheusExporter(
         mode="push",
         pushgateway_url=pushgateway,
-        extra_labels={"sku": "Xeon-EMR-8592+"},
+        extra_labels={"sku": sku},
     )
     exporter.export_run_from_store(store, run_id)
     store.close()
@@ -81,29 +99,33 @@ def push_from_store(run_id: str, pushgateway: str, dsn: str | None) -> int:
     return 0
 
 
-def push(records_path: Path, run_id: str, pushgateway: str) -> int:
+def push(records_path: Path, run_id: str, pushgateway: str, sku: str) -> int:
     if not records_path.exists():
         print(f"[push] ERROR: records file not found: {records_path}", file=sys.stderr)
-        print("       Generate one with: poetry run python run_simple_benchmark.py", file=sys.stderr)
+        print("       Generate one with: python run_simple_benchmark.py", file=sys.stderr)
         return 1
 
     n = len(json.loads(records_path.read_text()))
     exporter = PrometheusExporter(
         mode="push",
         pushgateway_url=pushgateway,
-        extra_labels={"sku": "Xeon-EMR-8592+"},
+        extra_labels={"sku": sku},
     )
     exporter.export_from_file(records_path, run_id=run_id)
 
-    # If the run's SQLite store sits alongside the records file, also export the
-    # per-phase rollup (time breakdown + execution_hw) and per-step tokens/cost
-    # that live in analyzer_verdicts / spans — not in measurement_records.json.
-    db_path = records_path.parent / "agentsysperf_results.db"
+    # If the run's SQLite store sits alongside the records file — or, failing
+    # that, a store is configured — also export the per-phase rollup (time
+    # breakdown + execution_hw) and per-step tokens/cost that live in
+    # analyzer_verdicts / spans — not in measurement_records.json. The run's own
+    # file first: a configured DSN does not hold a run that wrote beside itself.
+    from agentsysperf.home import store_dsn
+    sidecar = records_path.parent / "agentsysperf_results.db"
+    dsn = str(sidecar) if sidecar.exists() else store_dsn()
     phase_note = ""
-    if db_path.exists():
+    if dsn:
         try:
-            from src.storage.sqlite_store import SQLiteResultStore
-            store = SQLiteResultStore(output_dir=db_path.parent)
+            from agentsysperf.storage import open_store
+            store = open_store(dsn, read_only=True)
             verdicts = store.query_verdicts(run_id, analyzer_name="breakdown")
             spans = store.query_spans(run_id)
             store.close()
@@ -133,14 +155,17 @@ def main() -> int:
                          "the --records JSON file (opt-in; JSON is still the default).")
     ap.add_argument("--store-dsn", default=None,
                     help="Optional store DSN/URL for --from-store (else $AGENTSYSPERF_HOME).")
+    ap.add_argument("--sku", default=None,
+                    help="Value for the `sku` label (default: this host's CPU model).")
     args = ap.parse_args()
 
+    sku = args.sku or local_sku()
     emit_dashboard()
     if args.dashboard_only:
         return 0
     if args.from_store:
-        return push_from_store(args.run_id, args.pushgateway, args.store_dsn)
-    return push(args.records, args.run_id, args.pushgateway)
+        return push_from_store(args.run_id, args.pushgateway, args.store_dsn, sku)
+    return push(args.records, args.run_id, args.pushgateway, sku)
 
 
 if __name__ == "__main__":

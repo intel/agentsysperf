@@ -1,0 +1,36 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# A run-streams ladder on an Enterprise Agent Toolkit cluster, replaying recorded LLM
+# turns: no model endpoint and no key needed, but YOU SUPPLY THE FIXTURE. The driver image
+# ships no fixture, and the repository only a format placeholder (fixtures/) whose every
+# lookup misses, so this preset refuses to render until `streams.replay` names a fixture you
+# recorded (`agentsysperf run -b terminal-bench --tasks <tasks> --record fixture.jsonl`),
+# by its path inside the driver pod: copy it into the node's store directory and mount
+# that with `persistence.mode=hostPath` (it appears at /work/results), or into a
+# devRepoMount checkout. 10 Terminal-Bench tasks per rung through image-mode Sandbox
+# pods, all pinned to one node; rung N's task runs stored as <release>_n<N>_s<slot>_<task>,
+# one ladder on the dashboard's Streams pages.
+#
+#   helm install rs1 deploy/chart -n agent-sandbox-system -f deploy/chart/presets/streams-replay.yaml \
+#     --set persistence.mode=hostPath --set nodeName=<node> \
+#     --set persistence.hostPath.results=<store-dir> --set persistence.hostPath.harborCache=<cache-dir> \
+#     --set streams.replay=/work/results/fixture.jsonl
+#
+# Task pods on another node than the driver:   --set 'streams.nodes={<node-b>}'
+# Spread over nodes (round-robin, one driver): --set streams.placement=spread --set 'streams.nodes={<node-a>,<node-b>}'
+# Other rungs:                                  --set 'streams.rungs={1,8,16,32}'
+toolkit:
+  enabled: true
+persistence:
+  mode: ephemeral
+run:
+  ttlSecondsAfterFinished: 86400
+streams:
+  enabled: true
+  requireReplay: true

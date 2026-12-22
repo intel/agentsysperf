@@ -25,7 +25,7 @@ task types?**
 [x] Optimization profile applier (numactl, taskset) — working
 [x] Stage inference module — working
 [x] Runner framework — working
-[x] Harbor 0.7.1 — installed in the repo venv at `.venv/bin/harbor`
+[x] Harbor — installed with the package (`pip install -e .`) as `.venv/bin/harbor`
 [x] Terminal-Bench 2 — 89 tasks downloaded
 [x] Synthetic workloads — 9 tasks, baselined with perf
 [x] Oracle agent characterization — 5 tasks profiled with cgroup perf
@@ -50,15 +50,12 @@ to generate your own baseline, or see the dashboard for interactive results.
 # 1. Unlock perf counters (one-time, persists until reboot)
 sudo sysctl kernel.perf_event_paranoid=-1
 
-# 2. Harbor (installed from source at ~/harbor-src, venv at ~/harbor-venv)
-source ~/harbor-venv/bin/activate
-harbor --version   # 0.7.1
-
-# 3. Terminal-Bench 2 dataset (already downloaded)
-ls datasets/terminal-bench-2/   # 89 tasks
-
-# 4. Python venv for harness scripts
+# 2. Harbor comes with the package: the repo venv holds the pinned version
 source .venv/bin/activate
+harbor --version
+
+# 3. Terminal-Bench 2 dataset: harbor resolves it from the registry on first use;
+#    the scripts below take a local copy under harness/datasets/ (not tracked)
 ```
 
 ## Run
@@ -74,12 +71,9 @@ python scripts/synthetic_tasks.py --perf           # with perf stat per task
 
 # --- Real TB2 tasks via Harbor (Docker required) ---
 # Single task with oracle agent (no LLM needed)
-~/harbor-venv/bin/harbor run \
-  -p datasets/terminal-bench-2/train-fasttext \
-  -a oracle -n 1 --yes
+harbor run -p datasets/terminal-bench-2/train-fasttext -a oracle -n 1 --yes
 
-# With perf cgroup monitoring (attach to container)
-# See scripts in results/oracle_final/ for the full workflow
+# With perf cgroup monitoring: runner.py attaches perf to the task container's cgroup
 
 # --- Runner framework (orchestrates proxy + monitors + harbor) ---
 python scripts/runner.py --llm-mode off --tasks 3
@@ -187,17 +181,14 @@ results/<profile>_<mode>_c<N>/
               ┌──────────────────────────────────┐
               │        results/                   │
               │                                  │
-              │  synthetic_baseline/             │
-              │    fingerprints.json             │
-              │    CHARACTERIZATION.md           │
-              │    CONTENTION_ANALYSIS.md        │
+              │  <profile>_<mode>_c<N>/          │
+              │    stats.txt, task_phases.json   │
+              │    stage_classification.json     │
+              │    stage_summary.json            │
+              │    monitoring/                   │
               │                                  │
-              │  oracle_final/                   │
-              │    fingerprints_final.json       │
-              │    TB2_CHARACTERIZATION.md       │
-              │    <task>/perf_cgroup.txt        │
-              │                                  │
-              │  ROUTING_ANALYSIS.md             │
+              │  (not tracked: results are      │
+              │   yours to generate)            │
               └──────────────────────────────────┘
 ```
 

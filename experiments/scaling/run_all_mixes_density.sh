@@ -45,6 +45,7 @@ echo "=============================================================="
 for mix in $MIXES; do
     echo ""
     echo ">>> MIX: $mix  ($(date '+%H:%M:%S'))"
+    # shellcheck disable=SC2086  # $DENSITIES is a list of numbers, split on purpose
     python3 -m experiments.scaling.density_emon_runner \
         --mix "$mix" \
         --densities $DENSITIES \

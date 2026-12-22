@@ -1,0 +1,7 @@
+# Exemptions for scripts/release/leak_check.py, one per line:
+#   <path-regex>  <class>  <reason>
+# A class of "*" exempts the path from every class. Keep every reason generic and
+# checkable; an entry that names a site, a host or a person defeats the check.
+^scripts/release/leak_check\.py$   *   the checker's own patterns and documentation
+^scripts/release/leak_check_allow\.txt$   *   this file
+^deploy/cluster/apply\.sh$   int_host   the Kubernetes label domain assigned to a shell variable; label keys, not a host (elsewhere they are followed by /)

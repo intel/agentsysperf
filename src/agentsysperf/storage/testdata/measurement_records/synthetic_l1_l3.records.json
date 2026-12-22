@@ -1,0 +1,107 @@
+[
+ {
+  "span_id": "synthetic_l1_l3::compile",
+  "layer": "l1",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "compile",
+   "duration_us": 3000000,
+   "cpu_time_s": 2.9,
+   "cpu_pct_mean": 97.5,
+   "cpu_pct_peak": 112.0,
+   "rss_kb_peak": 180000,
+   "num_threads_peak": 4,
+   "sample_count": 3
+  }
+ },
+ {
+  "span_id": "synthetic_l1_l3::compile",
+  "layer": "l3",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "compile",
+   "duration_s": 3.0,
+   "measured_host": "node-0",
+   "measured_scope": "node",
+   "ipc": 2.81,
+   "cache_miss_pct": 4.2,
+   "branch_miss_pct": 0.4,
+   "instructions": 80000000000,
+   "cycles": 30000000000,
+   "events": {
+    "cycles": 30000000000.0,
+    "instructions": 80000000000.0
+   }
+  }
+ },
+ {
+  "span_id": "synthetic_l1_l3::linalg",
+  "layer": "l1",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "linalg",
+   "duration_us": 3125000,
+   "cpu_time_s": 3.0,
+   "cpu_pct_mean": 98.5,
+   "cpu_pct_peak": 113.0,
+   "rss_kb_peak": 184096,
+   "num_threads_peak": 5,
+   "sample_count": 3
+  }
+ },
+ {
+  "span_id": "synthetic_l1_l3::linalg",
+  "layer": "l3",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "linalg",
+   "duration_s": 3.125,
+   "measured_host": "node-0",
+   "measured_scope": "node",
+   "ipc": 1.94,
+   "cache_miss_pct": 61.5,
+   "branch_miss_pct": 0.5,
+   "instructions": 81000000000,
+   "cycles": 32000000000,
+   "events": {
+    "cycles": 32000000000.0,
+    "instructions": 81000000000.0
+   }
+  }
+ },
+ {
+  "span_id": "synthetic_l1_l3::io",
+  "layer": "l1",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "io",
+   "duration_us": 3250000,
+   "cpu_time_s": 3.1,
+   "cpu_pct_mean": 99.5,
+   "cpu_pct_peak": 114.0,
+   "rss_kb_peak": 188192,
+   "num_threads_peak": 6,
+   "sample_count": 3
+  }
+ },
+ {
+  "span_id": "synthetic_l1_l3::io",
+  "layer": "l3",
+  "payload": {
+   "kind": "synthetic_cpu",
+   "node_id": "io",
+   "duration_s": 3.25,
+   "measured_host": "node-0",
+   "measured_scope": "node",
+   "ipc": 0.87,
+   "cache_miss_pct": 88.0,
+   "branch_miss_pct": 0.6000000000000001,
+   "instructions": 82000000000,
+   "cycles": 34000000000,
+   "events": {
+    "cycles": 34000000000.0,
+    "instructions": 82000000000.0
+   }
+  }
+ }
+]

@@ -1,0 +1,401 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "AgentSysPerf Tool-Call Loop",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "happy-path",
+        "label": "Serial or concurrent, one loop",
+        "focus": [
+          "cli_run",
+          "cli_streams",
+          "loop",
+          "provision",
+          "turn_reason",
+          "turn_act",
+          "verify"
+        ],
+        "note": "Either entry point reaches the same provision -> reason/act -> verify sequence."
+      },
+      {
+        "id": "policy-and-blocked",
+        "label": "Gates and failure paths",
+        "focus": [
+          "admission",
+          "exc_admission",
+          "provision",
+          "exc_provision",
+          "turn_act"
+        ],
+        "note": "Where the whole invocation is refused, where one task fails, and how a failed exec is reported."
+      },
+      {
+        "id": "evidence-trail",
+        "label": "What gets recorded",
+        "focus": [
+          "obs_stream",
+          "obs_result",
+          "obs_telemetry"
+        ],
+        "note": "Provisioning stages, spans, and verifier artifacts persisted on every path."
+      }
+    ],
+    "output": "docs/diagrams/agent_tool_call_loop.html"
+  },
+  "lanes": [
+    {
+      "id": "user",
+      "label": "User Surface"
+    },
+    {
+      "id": "runtime",
+      "label": "Agent Runtime"
+    },
+    {
+      "id": "tools",
+      "label": "Tool Execution"
+    },
+    {
+      "id": "policy",
+      "label": "Policy Boundary"
+    },
+    {
+      "id": "exception",
+      "label": "Exception Handling",
+      "variant": "exception"
+    },
+    {
+      "id": "observability",
+      "label": "Observability & Evidence"
+    }
+  ],
+  "phases": [
+    {
+      "id": "launch",
+      "label": "Launch",
+      "fromCol": 0,
+      "toCol": 0
+    },
+    {
+      "id": "admit",
+      "label": "Admit (provision)",
+      "fromCol": 1,
+      "toCol": 2
+    },
+    {
+      "id": "loopphase",
+      "label": "Reason \u2194 Act (per turn)",
+      "fromCol": 3,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "commit",
+      "label": "Commit (verify + score)",
+      "fromCol": 4,
+      "toCol": 4,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [
+    {
+      "id": "blocked_paths",
+      "label": "Blocked / failed",
+      "lane": "exception",
+      "fromCol": 1,
+      "toCol": 3,
+      "variant": "security"
+    },
+    {
+      "id": "evidence_trail",
+      "label": "Evidence trail",
+      "lane": "observability",
+      "fromCol": 1,
+      "toCol": 3,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "cli_run",
+    "loop",
+    "provision",
+    "turn_reason",
+    "verify"
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "cli_run",
+      "cli_streams"
+    ],
+    "allowedTerminals": [
+      "exc_admission",
+      "exc_provision",
+      "verify",
+      "obs_stream",
+      "obs_result",
+      "obs_telemetry"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "cli_run",
+      "lane": "user",
+      "col": 0,
+      "type": "frontend",
+      "label": "agentsysperf run",
+      "sublabel": "serial \u2014 one task at a time",
+      "width": 148
+    },
+    {
+      "id": "cli_streams",
+      "lane": "user",
+      "col": 0,
+      "type": "frontend",
+      "label": "agentsysperf run-streams",
+      "sublabel": "N worker processes",
+      "width": 176,
+      "yOffset": 64
+    },
+    {
+      "id": "loop",
+      "lane": "runtime",
+      "col": 1,
+      "type": "backend",
+      "label": "Run Benchmark Loop",
+      "sublabel": "one task per call",
+      "width": 148
+    },
+    {
+      "id": "admission",
+      "lane": "policy",
+      "col": 0,
+      "type": "security",
+      "label": "Admission Gate",
+      "sublabel": "CPU, memory, ports",
+      "width": 148
+    },
+    {
+      "id": "provision",
+      "lane": "tools",
+      "col": 2,
+      "type": "cloud",
+      "label": "Provision Sandbox",
+      "sublabel": "via Kubernetes API",
+      "tag": "pool or image mode",
+      "width": 148
+    },
+    {
+      "id": "turn_reason",
+      "lane": "runtime",
+      "col": 3,
+      "type": "backend",
+      "label": "Turn: Reason",
+      "sublabel": "LLM call, parse next action",
+      "width": 148
+    },
+    {
+      "id": "turn_act",
+      "lane": "tools",
+      "col": 3,
+      "type": "messagebus",
+      "label": "Turn: Act",
+      "sublabel": "single POST via router",
+      "tag": "single attempt, no auto-retry",
+      "width": 176
+    },
+    {
+      "id": "exc_provision",
+      "lane": "exception",
+      "col": 3,
+      "type": "security",
+      "label": "Provisioning Failed",
+      "sublabel": "recorded; run continues",
+      "width": 176
+    },
+    {
+      "id": "verify",
+      "lane": "runtime",
+      "col": 4,
+      "type": "backend",
+      "label": "Verify + Score",
+      "sublabel": "harbor Verifier, reward file",
+      "width": 148
+    },
+    {
+      "id": "exc_admission",
+      "lane": "exception",
+      "col": 1,
+      "type": "security",
+      "label": "Streams Aborted",
+      "sublabel": "refused before any task ran",
+      "width": 148
+    },
+    {
+      "id": "obs_stream",
+      "lane": "observability",
+      "col": 1,
+      "type": "database",
+      "label": "Admission Evidence",
+      "sublabel": "capacity_basis persisted",
+      "width": 148
+    },
+    {
+      "id": "obs_result",
+      "lane": "observability",
+      "col": 1,
+      "type": "database",
+      "label": "Task Result Persisted",
+      "sublabel": "pass, fail, or reward",
+      "width": 176,
+      "yOffset": 64
+    },
+    {
+      "id": "obs_telemetry",
+      "lane": "observability",
+      "col": 3,
+      "type": "database",
+      "label": "Spans + Provision Facts",
+      "sublabel": "measurements, spans tables",
+      "width": 176
+    }
+  ],
+  "edges": [
+    {
+      "id": "run-to-loop",
+      "from": "cli_run",
+      "to": "loop",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "streams-to-admission",
+      "from": "cli_streams",
+      "to": "admission",
+      "variant": "default"
+    },
+    {
+      "id": "admission-approved",
+      "from": "admission",
+      "to": "loop",
+      "label": "admitted \u2014 spawn workers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "admission-refused",
+      "from": "admission",
+      "to": "exc_admission",
+      "label": "refused",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "admission-evidence",
+      "from": "admission",
+      "to": "obs_stream",
+      "label": "capacity + stream metadata",
+      "variant": "dashed"
+    },
+    {
+      "id": "loop-to-provision",
+      "from": "loop",
+      "to": "provision",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "provision-failed",
+      "from": "provision",
+      "to": "exc_provision",
+      "label": "RBAC forbidden / timeout",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "provision-ready",
+      "from": "provision",
+      "to": "turn_reason",
+      "label": "sandbox ready",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "provision-evidence",
+      "from": "provision",
+      "to": "obs_telemetry",
+      "label": "provision + turn spans",
+      "variant": "dashed"
+    },
+    {
+      "id": "reason-to-act",
+      "from": "turn_reason",
+      "to": "turn_act",
+      "label": "shell command",
+      "variant": "emphasis"
+    },
+    {
+      "id": "act-to-reason",
+      "from": "turn_act",
+      "to": "turn_reason",
+      "label": "observation \u2192 next turn",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "reason-to-verify",
+      "from": "turn_reason",
+      "to": "verify",
+      "label": "submit, or max turns",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "loop-evidence",
+      "from": "loop",
+      "to": "obs_result",
+      "label": "task_results row (every task, any outcome)",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two entry points, one loop",
+      "items": [
+        "run drives tasks serially, one at a time",
+        "run-streams fans out N worker processes; each worker calls the same run_benchmark for one task",
+        "Both paths execute the same admit \u2192 reason/act \u2192 commit sequence"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Policy boundary \u2014 no human approval in this loop",
+      "items": [
+        "run-streams alone has a pre-flight admission gate that can abort the whole invocation before any task runs",
+        "Kubernetes RBAC gates every sandbox provisioning call; a denial fails only that task",
+        "The sandbox router requires a bearer token on every /execute call",
+        "No interactive human-approval step exists inside the tool-call loop"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Retry is bounded, and mostly model-driven",
+      "items": [
+        "Sandbox readiness is polled with backoff until a configured deadline, then raises",
+        "A shell command is POSTed once through the router; there is no automatic retry of a failed exec",
+        "The agent sees the mapped result as an observation and decides on its own next turn"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Evidence recorded on every path",
+      "items": [
+        "Provisioning is timed stage by stage and persisted as provision facts",
+        "Every LLM call and shell exec opens a span, persisted as measurements",
+        "A task that fails during provisioning is recorded and the driver moves on",
+        "Harbor's own Verifier writes the reward file and the verifier artifact tree"
+      ]
+    }
+  ]
+}

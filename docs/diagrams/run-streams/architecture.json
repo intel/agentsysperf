@@ -1,0 +1,314 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "run-streams: Docker path vs Kubernetes path",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1220,
+      700
+    ]
+  },
+  "components": [
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "agentsysperf run-streams",
+      "sublabel": "cli.py",
+      "pos": [
+        40,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "orch",
+      "type": "backend",
+      "label": "Orchestrator parent",
+      "sublabel": "plan, admit, queues",
+      "pos": [
+        260,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "orchestrator.py"
+    },
+    {
+      "id": "workers",
+      "type": "backend",
+      "label": "Slot workers x N",
+      "sublabel": "mp.Process, run_benchmark",
+      "pos": [
+        490,
+        330
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "one task per item"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Result store",
+      "sublabel": "SQLite WAL or Postgres",
+      "pos": [
+        780,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "dash",
+      "type": "frontend",
+      "label": "Streams dashboard",
+      "sublabel": "summary.ladder_rows",
+      "pos": [
+        1010,
+        330
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "sandboxbe",
+      "type": "backend",
+      "label": "SandboxStreamBackend",
+      "sublabel": "sandbox factory + env",
+      "pos": [
+        490,
+        140
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "kubeapi",
+      "type": "cloud",
+      "label": "kube-apiserver",
+      "sublabel": "Sandbox CR, WarmPool",
+      "pos": [
+        780,
+        80
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "router",
+      "type": "messagebus",
+      "label": "sandbox-router",
+      "sublabel": "2 replicas, 1 CPU",
+      "pos": [
+        780,
+        200
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "pods",
+      "type": "cloud",
+      "label": "Task Sandbox pods",
+      "sublabel": "worker node, 1 CPU",
+      "pos": [
+        1010,
+        140
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "dockerbe",
+      "type": "backend",
+      "label": "DockerStreamBackend",
+      "sublabel": "cpuset pinning",
+      "pos": [
+        490,
+        530
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "nerdctl",
+      "type": "cloud",
+      "label": "nerdctl shim",
+      "sublabel": "containers, same host",
+      "pos": [
+        780,
+        530
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "LLM endpoint",
+      "sublabel": "ReplayProxy :4001+",
+      "pos": [
+        260,
+        530
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Driver: bare host or k8s Job pod",
+      "wraps": [
+        "cli",
+        "orch",
+        "workers",
+        "sandboxbe",
+        "dockerbe",
+        "llm"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Kubernetes cluster",
+      "wraps": [
+        "kubeapi",
+        "router",
+        "pods"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cli-orch",
+      "from": "cli",
+      "to": "orch",
+      "label": "RunConfig",
+      "variant": "emphasis"
+    },
+    {
+      "id": "orch-workers",
+      "from": "orch",
+      "to": "workers",
+      "label": "size Queues",
+      "variant": "emphasis"
+    },
+    {
+      "id": "workers-store",
+      "from": "workers",
+      "to": "store",
+      "label": "persist_run",
+      "variant": "emphasis"
+    },
+    {
+      "id": "store-dash",
+      "from": "store",
+      "to": "dash",
+      "label": "read-only"
+    },
+    {
+      "id": "workers-sandbox",
+      "from": "workers",
+      "to": "sandboxbe",
+      "label": "k8s path"
+    },
+    {
+      "id": "sandbox-kube",
+      "from": "sandboxbe",
+      "to": "kubeapi",
+      "label": "CR create"
+    },
+    {
+      "id": "sandbox-router",
+      "from": "sandboxbe",
+      "to": "router",
+      "label": "exec"
+    },
+    {
+      "id": "kube-pods",
+      "from": "kubeapi",
+      "to": "pods",
+      "label": "schedule"
+    },
+    {
+      "id": "router-pods",
+      "from": "router",
+      "to": "pods",
+      "label": "exec"
+    },
+    {
+      "id": "workers-docker",
+      "from": "workers",
+      "to": "dockerbe",
+      "label": "docker path",
+      "labelDy": 24
+    },
+    {
+      "id": "docker-nerdctl",
+      "from": "dockerbe",
+      "to": "nerdctl",
+      "label": "compose"
+    },
+    {
+      "id": "workers-llm",
+      "from": "workers",
+      "to": "llm",
+      "label": "LLM calls",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Concurrency",
+      "items": [
+        "One process per slot pulls (task, repeat) items",
+        "Any fatal result aborts the whole run",
+        "A timeout does not cancel the task thread"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Docker path",
+      "items": [
+        "Single host; optional NUMA cpuset pinning",
+        "Capacity from docker info; 64-network probe"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Kubernetes path",
+      "items": [
+        "No pinning; capacity = balloon CPUs x pool nodes",
+        "Router URL only from SANDBOX_ROUTER_URL"
+      ]
+    }
+  ]
+}

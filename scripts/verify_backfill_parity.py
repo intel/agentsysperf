@@ -7,7 +7,7 @@
 #
 #============================ end_copyright_notice =============================
 
-"""Parity gate for the store-only flip (P10).
+"""Parity gate for the store-only flip.
 
 Before removing the legacy JSON/`/tmp` fallbacks and flipping start.sh +
 dashboards to read ONLY from the canonical store, this script verifies the
@@ -23,7 +23,7 @@ known hazards:
   - runs whose JSON measurements did NOT make it into the store.
 
 Usage:
-    AGENTSYSPERF_HOME=~/.agentsysperf poetry run python scripts/verify_backfill_parity.py
+    AGENTSYSPERF_HOME=~/.agentsysperf python scripts/verify_backfill_parity.py
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "src"))
 
 
 def _legacy_counts() -> dict:
@@ -51,10 +51,11 @@ def _legacy_counts() -> dict:
 
 
 def main() -> int:
-    from src.storage.sqlite_store import SQLiteResultStore
-    import src.dashboard_data as dal
+    from agentsysperf.home import store_dsn
+    from agentsysperf.storage import open_store
+    import agentsysperf.dashboard_data as dal
 
-    store = SQLiteResultStore.open(read_only=True)
+    store = open_store(store_dsn(), read_only=True)
     legacy = _legacy_counts()
     runs = store.list_runs(limit=10_000)
     store_by_run = {r["run_id"]: r for r in runs}

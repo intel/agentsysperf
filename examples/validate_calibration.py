@@ -18,7 +18,7 @@ Expected verdicts:
 - io_bound_sleep → io_bound
 
 Usage:
-    poetry run python examples/validate_calibration.py
+    python examples/validate_calibration.py
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from src.analyzers.cpu_bound import CPUBoundAnalyzer
-from src.calibration.archetypes import ARCHETYPES
-from src.protocols import AnalysisContext, discover_measurements
-from src.runner import RunContext, track_span
+from agentsysperf.analyzers.cpu_bound import CPUBoundAnalyzer
+from agentsysperf.calibration.archetypes import ARCHETYPES
+from agentsysperf.protocols import AnalysisContext, discover_measurements
+from agentsysperf.runner import RunContext, track_span
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls

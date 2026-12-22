@@ -1,557 +1,170 @@
-# AgentSysPerf Measurement Layers
+# Measurement layers
+
+A **measurement layer** is a plugin that watches a run and emits records for its spans.
+Every layer implements the same `Measurement` protocol (`src/agentsysperf/protocols.py`)
+and tags its records with a `layer` name that analyzers select on. Layers compose: a run
+collects several at once, each independent, and the set it collects is a named
+**measurement profile** recorded with the run (`agentsysperf measurements profiles`;
+`CONFIGURATION.md`). This page says what each shipped layer records, what the number
+means, and what it needs.
+
+Design principles, enforced in code rather than by convention:
+
+- **Composability.** Layers run simultaneously on the same span without wiring between
+  them; analyzers join their records downstream.
+- **Absence is recorded as absence.** A layer that cannot work on this host (no `perf`
+  access, no container, no PerfSpect) emits no record and names its reason, which the
+  run's coverage line prints; it never emits a zero.
+- **One PMU owner per run.** `l3_perf`, `l3_cgroup` and `perfspect` program the same
+  hardware counters; `RunContext` lets exactly one run and stands the others down with a
+  stated reason, so no stored counter was time-sliced. `AGENTSYSPERF_PMU_OWNER` is an
+  alias for choosing one; the profile is the recorded form.
+- **Scope travels with the number.** A node-scoped layer (`l1_system`, `power`,
+  `vllm_serving`, `l3_perf` without a target) describes the whole machine or server, so
+  at N concurrent spans the same figure is visible to every open span. Those records
+  carry `concurrent_spans` and `measured_host`, so a reader cannot divide one node's
+  figure among N tasks and call it attribution.
+- **No fabricated counters.** Only documented, generic events; a counter the hardware does
+  not document is not advertised.
+
+## The shipped layers
+
+`agentsysperf measurements list` prints them with their layer tags.
+
+| Plugin | `layer` | Scope | Needs | Records |
+|---|---|---|---|---|
+| `l1_subspan` | `l1` | the AgentSysPerf process, per span | nothing | CPU time and CPU% (mean, peak), peak RSS, peak thread count, duration, sample count; psutil sampling at 20 ms |
+| `l1_system` | `l1_system` | the whole node, during the span | `/proc` | CPU% (avg, p50, p95, peak), run queue (avg, max), context switches/s, iowait%, memory used and available, logical CPUs |
+| `cgroup_cpu` | `cgroup_cpu` | the task's container or pod, per span | a container engine (`docker`, `k8s-sandbox`) | `usage_usec` (user, system), `cpu_seconds`, `cpu_cores_used`, CFS `nr_periods`, `nr_throttled`, `throttled_usec`, `throttled_period_pct`, `quota_cores`, `quota_fill_pct`, `cpus_effective` |
+| `net` | `net` | the task's container or pod interfaces, per phase span | a container engine | per-interface bytes, packets, errors and drops, with the baseline the delta was taken against |
+| `l3_perf` | `l3` | the node (`perf stat -a`), this process, a pid, or a cgroup | Linux `perf`, `kernel.perf_event_paranoid <= 1` | raw counts of `cycles`, `instructions`, `cache-references`, `cache-misses`, `branch-instructions`, `branch-misses`, plus `ipc`, `cache_miss_pct`, `branch_miss_pct`, `llc_miss_per_s`, per-event sample counts |
+| `l3_cgroup` | `l3` | the task pod's own cgroup, counted on its node | the role observer on that node (`deploy/cluster/`), `perf_event_paranoid <= 0` there | the same nine events as deltas over the span, `ipc`, miss rates, `llc_miss_per_s`, the cgroup's own CPU seconds and from them the effective frequency, `counter_enabled_pct_min` and `counters_multiplexed`, observer round-trip time |
+| `perfspect` | `perfspect` | the node (local or over ssh) | Intel PerfSpect, a span longer than its 30 s sampling floor | Top-down (TMA) level-1 shares (`frontend_bound`, `backend_bound`, `bad_speculation`, `retiring`) and PerfSpect's wide metric set: core and uncore frequency, per-instruction TLB and cache MPIs, LLC and NUMA bandwidth |
+| `power` | `power` | the host package (socket), during the span | `turbostat`, passwordless `sudo -n`, RAPL/MSR access | `avg_power_w`, `min_power_w`, `max_power_w`, sample count, `concurrent_spans`; not PMU-exclusive, so it composes with any PMU layer |
+| `vllm_serving` | `vllm_serving` | a vLLM server (and optionally its GPUs), during the span | `AGENTSYSPERF_VLLM_METRICS=name=url[,...]`; optional `AGENTSYSPERF_DCGM_METRICS` | per-endpoint deltas of prompt and generation tokens, cached prompt tokens and the prefix-cache hit share, request counts and preemptions, latency histograms (TTFT, queue, prefill, e2e: counts, sums, buckets), KV-cache usage gauges; DCGM power, SM/tensor/DRAM activity and memory per GPU; `concurrent_spans` |
+
+Two layers that look alike are not interchangeable. `l1_subspan` measures the **harness**
+(the AgentSysPerf process: the agent loop, the LLM client, staging); `cgroup_cpu` measures
+the **task** (its container). On a hosted-LLM agent the first is mostly idle waiting while
+the second is the work; on a concurrency ladder the first is the marginal cost of the
+driver and the second the cost of the workload. The run-streams summary keeps them in
+separate columns for that reason (`STREAMS.md` §3).
+
+### What each scope can honestly claim
+
+| Scope | Attributable to one task? | At N concurrent spans |
+|---|---|---|
+| per span, this process (`l1`) | the harness's share, yes | each span its own figures |
+| the task's cgroup (`cgroup_cpu`, `net`, `l3_cgroup`) | **yes**: the scope is the unit of work | each span its own figures |
+| a pid or a cgroup through `l3_perf` | yes, for that pid or cgroup | one target per run |
+| the node (`l1_system`, `l3_perf -a`, `perfspect`, `power`) | no | the same figure for every open span; `concurrent_spans` says how many |
+| the server (`vllm_serving`) | no | the same deltas for every open span; the exporter decides whether a window was exclusive |
+
+This is why the `density` profile (concurrency curves) carries **no** node-wide PMU layer:
+at N>1 such a counter cannot be attributed to one task, and `cgroup_cpu` is the number the
+curve is about. The `cluster` profile adds `l3_cgroup`, which is attributable at any N
+because its scope is the pod.
+
+### Where the counters are read
+
+`perf` only ever sees the host it runs on. When the driver is on one machine and the task
+on another (a driver pod and a sandbox pod on different nodes), a local `perf stat -a`
+describes the harness, not the workload. Three ways to reach the right node:
+
+- `l3_cgroup`: the pod's node observer counts the pod's cgroup (`cluster` profile);
+- `AGENTSYSPERF_L3_HOST=<ip>`: `l3_perf` runs `perf stat` over ssh on that node, with
+  `AGENTSYSPERF_L3_TARGET=cgroup:<path>` to narrow it;
+- `AGENTSYSPERF_PERFSPECT_HOST=<host>`: PerfSpect over ssh.
+
+Every record carries `measured_host`, and the analyzers' attribution guard refuses to join
+an `l1` row from one host with an `l3` row from another. `MEASUREMENT_POSTURE_IN_POD.md`
+records which layers run when the driver itself is a pod, and which deliberately do not.
+
+## The lifecycle
+
+All layers follow the same protocol, called by `RunContext`:
+
+1. `start(*, run_id, output_dir)` once, when the run begins (`l1_subspan` starts the
+   sampler thread; `l3_perf` spawns `perf stat -I 100`; `power` starts turbostat;
+   `vllm_serving` takes its first snapshot).
+2. `observe_span(*, span_id, kind, node_id)` when a span opens (take a baseline, note the
+   timestamp).
+3. `finalize_span(span_id) -> Iterable[MeasurementRecord]` when it closes (slice the
+   samples that fell inside the window, compute deltas, emit the span's records).
+4. `stop() -> Iterable[MeasurementRecord]` at the end of the run (stop the collector,
+   emit any run-wide records).
+
+A plugin exception is caught and logged by `RunContext`; a broken layer never crashes
+another layer or the benchmark. `l3_perf`'s perf child is additionally capped by
+`timeout` (`AGENTSYSPERF_L3_MAX_RUNTIME_S`) so a driver that dies abruptly cannot leave a
+sampler holding the PMU.
+
+### Sub-span instrumentation
 
-## Overview
-
-AgentSysPerf uses a **5-layer measurement architecture** (L1-L5) that captures performance characteristics from application-level resource usage down to socket-level uncore counters. Each layer is implemented as a plugin conforming to the `Measurement` Protocol, enabling composable, independent measurement collection.
-
-**Design principles:**
-- **Composability:** Multiple layers run simultaneously on the same span without interference
-- **Protocol-based:** All layers follow the `Measurement` Protocol (observe_span → finalize_span lifecycle)
-- **Graceful degradation:** Missing hardware access or privileges downgrades to no-op, doesn't crash the run
-- **Measured-not-assumed:** No fabricated counter values for unavailable events
-
----
-
-## L1: Resource Metrics (✅ Implemented)
-
-**What:** Process-level resource utilization (CPU%, RSS, threads, wall time)
-
-**How:** psutil-based sampling at 20ms intervals, aggregated per span
-
-**Capture:** Per-span statistics across the span's lifetime
-- CPU time (user + system seconds consumed by span's thread)
-- CPU% (mean and peak over sampled intervals)
-- RSS (peak resident set size in KB)
-- Thread count (peak concurrent threads)
-- Sample count (number of psutil samples captured)
-
-**Implementation:** `src/measurements/l1_subspan/probe.py`
-
-**Entry point:** `l1_subspan = "src.measurements.l1_subspan:L1SubSpanMeasurement"`
-
-**Example output:**
-```python
-MeasurementRecord(
-    span_id="run-abc::task-1",
-    layer="l1",
-    payload={
-        "kind": "synthetic_cpu",
-        "node_id": "linalg",
-        "duration_us": 2014332,
-        "cpu_time_s": 1.98,
-        "cpu_pct_mean": 99.1,
-        "cpu_pct_peak": 100.0,
-        "rss_kb_peak": 312448,
-        "num_threads_peak": 4,
-        "sample_count": 100,
-    }
-)
-```
-
-**Technical details:**
-- Passive plugin: depends on `PsutilSampler` thread started by `RunContext`
-- Thread-safe: sampler updates `SpanRecord` atomically via `SpanRegistry`
-- No kernel privileges required
-- Sub-5% overhead per independent harness validation
-
-**Usage:**
-```python
-from src.measurements.l1_subspan import L1SubSpanMeasurement
-from src.runner import RunContext
-
-ctx = RunContext(measurements=[L1SubSpanMeasurement()], ...)
-```
-
----
-
-## L2: CPU Flame Graphs (❌ Not Started)
-
-**What:** Call-stack profiling scoped to measurement spans
-
-**How:** py-spy or perf-script flame graphs captured per span
-
-**Planned capture:**
-- Per-span flame graph (SVG or folded stack format)
-- Top-N hot functions by CPU time
-- GIL contention detection (Python-specific)
-
-**Status:** Protocol examples mention L2 (protocols.py:322), no implementation yet
-
-**Planned implementation:**
-- `L2PySpy` plugin: wraps py-spy with span-scoped profiling
-- Entry point: `l2_pyspy = "src.measurements.l2_pyspy:L2PySpyMeasurement"`
-- Lifecycle: `observe_span` → start profiler, `finalize_span` → stop + emit SVG path
-
-**Roadmap:** Not on critical path (Phase 1-3 focus on L1+L3 → analyzers → recommender)
-
-**Why separate from L1:** L1 is always-on aggregate stats; L2 is expensive per-stack-frame recording, selectively enabled
-
----
-
-## L3: Hardware Performance Counters (✅ Implemented)
-
-**What:** CPU hardware counters (IPC, cache misses, branch mispredictions, context switches)
-
-**How:** Linux `perf stat` with continuous interval sampling (100ms default), attributed to spans by wall-clock overlap
-
-**Capture:** Per-span hardware counter aggregates
-- Raw event counts (cycles, instructions, cache-references, cache-misses, branch-misses, etc.)
-- Derived metrics (IPC, cache miss %, branch miss %, LLC misses/sec)
-- Sample counts per event (for statistical confidence)
-
-**Implementation:** `src/measurements/l3_perf/probe.py`
-
-**Entry point:** `l3_perf = "src.measurements.l3_perf:L3PerfMeasurement"`
-
-**Default events:**
-```python
-DEFAULT_EVENTS = [
-    "cycles",
-    "instructions",
-    "cache-references",
-    "cache-misses",
-    "branch-instructions",
-    "branch-misses",
-]
-```
-
-**Example output:**
-```python
-MeasurementRecord(
-    span_id="run-abc::task-1",
-    layer="l3",
-    payload={
-        "kind": "synthetic_cpu",
-        "node_id": "linalg",
-        "duration_s": 2.014,
-        "events": {
-            "cycles": 4_800_000_000,
-            "instructions": 3_400_000_000,
-            "cache-references": 120_000_000,
-            "cache-misses": 2_400_000,
-        },
-        "sample_counts": {"cycles": 21, "instructions": 21, ...},
-        "ipc": 0.708,
-        "cache_miss_pct": 2.0,
-        "branch_miss_pct": 1.2,
-        "llc_miss_per_s": 1_191_588,
-    }
-)
-```
-
-**Technical details:**
-- Single `perf stat -I 100 -a` process runs for entire benchmark (low overhead)
-- Interval samples written to CSV, parsed on span close
-- Attribution by wall-clock overlap (span open/close times vs sample timestamps)
-- Target modes: `system` (default), `self` (current PID), `pid:<N>`, `cgroup:<path>`
-- Graceful degradation: if `perf` unavailable or `kernel.perf_event_paranoid` blocks access, plugin becomes no-op
-
-**Usage:**
-```python
-from src.measurements.l3_perf import L3PerfMeasurement
-
-# System-wide (default, diluted by other processes on large machines)
-L3PerfMeasurement()
-
-# Current process only (recommended for in-process benchmarks)
-L3PerfMeasurement(target="self")
-
-# Custom events + interval
-L3PerfMeasurement(events=["cycles", "L1-dcache-loads", "L1-dcache-load-misses"], sample_interval_ms=50)
-```
-
-**Known limitations:**
-- Generic events only (no vendor-specific AMX/TMUL counters yet — see L5)
-- TMA (Top-down Microarchitecture Analysis) events require explicit opt-in (not in DEFAULT_EVENTS)
-- Multi-socket attribution imprecise without per-socket cgroup isolation
-
----
-
-## L4: Scheduler/SMT/GIL Diagnostics (❌ Not Started)
-
-**What:** OS scheduler behavior, SMT contention, Python GIL load
-
-**How:** Combination of `perf sched record`, `taskset` ablation, gil_load tracing
-
-**Planned capture:**
-- Context switches per span
-- CPU migrations (cross-core, cross-socket)
-- SMT sibling contention (thread 0 vs thread 1 on same core)
-- GIL hold time distribution (Python-specific)
-- Scheduler latency (wakeup latency p50/p99)
-
-**Status:** Mentioned in protocols.py:325 ("L4 SMT/scheduler/GIL diagnostics"), no implementation
-
-**Planned implementations:**
-- `L4SchedPerf`: wraps `perf sched record` scoped to span windows
-- `L4GILLoad`: eBPF-based GIL instrumentation (requires BCC/bpftrace)
-- Entry points: `l4_sched = "src.measurements.l4_sched:L4SchedMeasurement"`
-
-**Roadmap:** Phase 4 (Pattern Detectors) — after L1+L3+Analyzers ship
-
-**Why separate from L1/L3:**
-- L1 reports CPU% (aggregate); L4 explains *why* CPU% is low (scheduler starved, GIL contention)
-- L3 reports IPC; L4 explains cross-core thrashing or hyperthreading interference
-
----
-
-## L5: Socket/Uncore Counters (⏸️ Blocked)
-
-**What:** Socket-level uncore metrics (memory bandwidth, RAPL energy, QPI/UPI interconnect)
-
-**How:** Intel PCM (Performance Counter Monitor) for uncore PMU access + RAPL energy
-
-**Planned capture:**
-- Memory bandwidth (per-channel, per-socket, read/write breakdown)
-- LLC occupancy (per-socket)
-- QPI/UPI traffic (inter-socket data movement)
-- RAPL energy (per-package, per-DRAM, per-core)
-- AMX utilization (vendor-specific core counter, requires raw perf codes)
-- oneDNN kernel dispatch ratio (vendor-specific)
-- NUMA remote access ratio (cross-socket memory accesses)
-
-**Status:** **BLOCKED on Intel PMU event codes for Xeon Platinum 8592+ (Emerald Rapids, model 207)**
-
-**Blocker details:**
-- PCM binary built at `~/Projects/pcm/build/bin/pcm` (works for uncore)
-- Core-level vendor events (AMX_OPS_RETIRED, TMUL, oneDNN markers) need raw perf codes (cpu/event=0xXX,umask=0xYY/)
-- Generic `perf list` doesn't expose vendor events for EMR
-- Need vendor-provided PMU documentation or VTune SDK integration
-
-**Partial workarounds available:**
-- Hugepage faults: `/proc/vmstat` or `/proc/<pid>/smaps`
-- NUMA stats: `/sys/devices/system/node/node*/numastat`
-- QAT queue depth: `/sys/kernel/debug/qat` (if QAT drivers present)
-
-**Roadmap:** After PMU codes obtained from the Intel perf team
-- Option A: Extend `PerfStatTelemetry` with raw event map (cpuid model 207 → event codes)
-- Option B: Create `intel_pcm` plugin combining PCM uncore API + raw perf codes
-- Option C: Integrate VTune SDK (cleaner, Intel-supported API)
-
-**Current HardwareTelemetry plugin:**
-`PerfStatTelemetry` in `src/measurements/l3_perf/telemetry.py` exists for engagement verification (used by OptimizationProfilePlugin.verify_engaged), but only supports generic events.
-
-**Entry point (when ready):** `intel_pcm = "src.measurements.intel_pcm:IntelPCMMeasurement"`
-
----
-
-## Network Metrics (❌ Not Started)
-
-**What:** Network-layer request metrics for distributed agent stacks (LLM API calls, gateway routing)
-
-**Planned capture:**
-- DNS resolution time
-- TLS handshake time
-- Time-to-first-byte (TTFB)
-- Transfer time
-- Connection reuse (pooled vs new)
-- Retries, HTTP status codes
-- Gateway latency, backpressure signals
-
-**Status:** Planned as a separate `NetworkTelemetry` Protocol, not a `Measurement` layer. Not built — see "Unbuilt (roadmap, not shipped)" in the README.
-
-**Why separate Protocol:**
-- Measurement is span-scoped (time windows); network is request-scoped (start/end pairs may cross spans)
-- Network failures propagate (connection refused → error); measurement failures degrade gracefully
-- Needs correlation IDs for distributed tracing (X-B3-TraceId)
-
-**Planned implementations:**
-- `HTTPXTelemetry`: wraps httpx client with request hooks
-- `OTELNetworkTelemetry`: reads from OpenTelemetry spans
-- Entry point group: `agentsysperf.network_telemetry`
-
-**Roadmap:** Phase 2 (3 weeks, parallel with Phase 1 Analyzer work)
-
-**Current state:** No implementation. Terminal-Bench adapter integration will require this.
-
----
-
-## Application-Level Metrics (❌ Not Implemented)
-
-**What:** LLM-specific metrics (token counts, streaming latency, prompt/completion breakdown)
-
-**Planned capture:**
-- Prompt tokens, completion tokens
-- Time-to-first-token (LLM streaming latency)
-- Tokens per second (generation throughput)
-- Model name, provider endpoint
-- Tool invocations per turn
-
-**Status:** Not captured at measurement layer yet. Could be:
-1. Part of NetworkTelemetry (if treated as HTTP request metadata)
-2. Part of BenchmarkAdapter.on_step callback (per-turn instrumentation)
-3. New `L6ApplicationMetrics` layer (if standardized across adapters)
-
-**Current approach:** Terminal-Bench adapter tracks turns/steps internally but doesn't emit as MeasurementRecords yet.
-
-**Roadmap:** Phase 5 (Real Benchmark Adapters) will clarify where this belongs
-
----
-
-## Sub-Span Instrumentation
-
-**How hierarchical spans work:**
-
-Adapters can open nested spans inside `BenchmarkAdapter.run_task()`:
+Adapters and agent loops open nested spans inside a task:
 
 ```python
-# Outer span: entire task (opened by runner)
+# Outer span: the task (opened by the runner)
 with track_span(ctx, task.id, kind="task", node_id=task.id):
-    # Inner span: LLM call
-    with track_span(ctx, f"{task.id}::turn_1_llm", kind="llm", node_id="planner"):
+    # Inner spans: one LLM call, one command, tagged with their phase
+    with track_span(ctx, f"{task.id}::turn_1_llm", kind="llm_call", node_id="planner", phase="reason"):
         response = llm.invoke(prompt)
-    # Inner span: command execution
-    with track_span(ctx, f"{task.id}::turn_1_cmd", kind="bash", node_id="executor"):
+    with track_span(ctx, f"{task.id}::turn_1_cmd", kind="bash", node_id="executor", phase="act"):
         run_command(response.action)
 ```
 
-**All measurement layers automatically observe each span:**
-- L1 captures CPU%/RSS for outer task, LLM phase, cmd phase independently
-- L3 captures IPC for each phase (answers "was IPC low during LLM wait or execution?")
-- Analyzers can then detect patterns (e.g., "CPU idle during LLM phase, memory-bound during execution")
+Every layer observes every span, so the per-phase breakdown (`breakdown`,
+`phase_profiler`) and the per-phase network reading (`net`, which by default covers the
+phase spans only, because each reading is one exec into the environment) need no
+adapter-specific wiring.
 
-**Example span hierarchy (Terminal-Bench):**
-```
-task-1234                       (L1: 30s wall, 10s CPU)
-  ├─ turn_1_llm                 (L1: 5s wall, 0.1s CPU; L3: low IPC — I/O bound)
-  ├─ turn_1_cmd_bash            (L1: 2s wall, 1.8s CPU; L3: 1.2 IPC — core-bound)
-  ├─ turn_2_llm                 (...)
-  └─ turn_2_cmd_docker          (...)
-```
+## Records and storage
 
-**Implementation detail:** `track_span()` pushes/pops SpanRecords from a thread-keyed registry. Sampler and measurement plugins read the registry's active spans without needing adapter-specific wiring.
-
----
-
-## Measurement Lifecycle
-
-All layers follow the same Protocol:
-
-1. **start(run_id, output_dir)** — Initialize for the run
-   - L1: Start psutil sampler thread
-   - L3: Spawn `perf stat -I 100` subprocess
-   - L5: Initialize PCM (when implemented)
-
-2. **observe_span(span_id, kind, node_id)** — Span opened
-   - L1: Push SpanRecord to registry
-   - L3: Record span open timestamp
-   - L5: Mark span boundary for uncore attribution
-
-3. **finalize_span(span_id) → Iterable[MeasurementRecord]** — Span closed
-   - L1: Pop SpanRecord, emit aggregate stats
-   - L3: Slice interval CSV, sum counters, compute IPC
-   - L5: Read PCM snapshot for span window
-
-4. **stop() → Iterable[MeasurementRecord]** — End of run
-   - L1: Stop sampler thread
-   - L3: SIGINT perf subprocess, flush CSV
-   - L5: Cleanup PCM
-
-**Error handling:** Plugin exceptions are caught and logged by `RunContext`. A buggy L3 plugin never crashes L1 or the benchmark.
-
----
-
-## Extensibility
-
-### How to add a new measurement layer
-
-1. **Implement the Protocol** (`src/protocols.py:Measurement`):
-   ```python
-   from src.protocols import Measurement, MeasurementRecord
-   
-   class L6MyMeasurement:
-       name: str = "my_layer"
-       layer: str = "l6"
-       
-       def start(self, *, run_id: str, output_dir: Path) -> None:
-           # Initialize resources
-       
-       def observe_span(self, *, span_id: str, kind: str, node_id: str) -> None:
-           # Optional: track span open
-       
-       def finalize_span(self, span_id: str) -> Iterable[MeasurementRecord]:
-           # Emit records for this span
-           yield MeasurementRecord(span_id=span_id, layer=self.layer, payload={...})
-       
-       def stop(self) -> Iterable[MeasurementRecord]:
-           # Cleanup, emit any final records
-           return ()
-   ```
-
-2. **Register entry point** in `pyproject.toml`:
-   ```toml
-   [project.entry-points."agentsysperf.measurements"]
-   my_layer = "my_package.my_measurement:L6MyMeasurement"
-   ```
-
-3. **Discovery:** `agentsysperf list` will auto-discover the plugin via entry points
-
-4. **Use in benchmarks:**
-   ```python
-   from my_package.my_measurement import L6MyMeasurement
-   from src.runner import RunContext
-   
-   ctx = RunContext(measurements=[L1SubSpanMeasurement(), L6MyMeasurement()], ...)
-   ```
-
-**Reference implementation:** Read `src/measurements/l1_subspan/probe.py` as the simplest complete example.
-
----
-
-## Entry Point Registration
-
-Current registered measurements (from `pyproject.toml`):
-
-```toml
-[project.entry-points."agentsysperf.measurements"]
-l1_subspan = "src.measurements.l1_subspan:L1SubSpanMeasurement"
-l3_perf = "src.measurements.l3_perf:L3PerfMeasurement"
-```
-
-Discovery API:
-```python
-from src.protocols import discover_measurements
-
-all_measurements = discover_measurements()  # Returns dict[str, Measurement]
-print(all_measurements.keys())  # ['l1_subspan', 'l3_perf']
-```
-
-CLI:
-```bash
-$ poetry run agentsysperf list
-Registered measurements: l1_subspan, l3_perf
-```
-
----
-
-## Example: Composing L1 + L3
-
-From `examples/run_synthetic_l1_l3.py`:
+A record is `MeasurementRecord(span_id, layer, payload)`: three fields, with everything
+layer-specific inside `payload` as JSON. `RunContext.stop()` writes them to
+`<output_dir>/measurement_records.json`, and `agentsysperf run` persists them into the
+result store's `measurements` table, which promotes a few hot metrics to columns and keeps
+the payload as the source of truth (`STORAGE_LAYER.md` §3.3). Analyzers consume the
+records (`ANALYZER_GUIDE.md`).
 
 ```python
-from src.measurements.l1_subspan import L1SubSpanMeasurement
-from src.measurements.l3_perf import L3PerfMeasurement
-from src.runner import RunContext, track_span
+from agentsysperf.measurements.l1_subspan import L1SubSpanMeasurement
+from agentsysperf.measurements.l3_perf import L3PerfMeasurement
+from agentsysperf.runner import RunContext, track_span
 
-ctx = RunContext(
-    measurements=[
-        L1SubSpanMeasurement(),
-        L3PerfMeasurement(target="self"),  # Attach to current process
-    ],
-    output_dir=Path("/tmp/agentsysperf_scratch/synthetic_l1_l3"),
-)
-
-with ctx:
+with RunContext(measurements=[L1SubSpanMeasurement(), L3PerfMeasurement(target="self")]) as ctx:
     for task in adapter.list_tasks():
         with track_span(ctx, task.id, kind="synthetic_cpu", node_id=task.id):
             adapter.run_task(task, agent_invoker=invoker)
 
-# ctx.records now contains both L1 and L3 MeasurementRecords
-l1_records = [r for r in ctx.records if r.layer == "l1"]
-l3_records = [r for r in ctx.records if r.layer == "l3"]
-
-for r in l1_records:
-    print(f"Task {r.span_id}: CPU {r.payload['cpu_pct_mean']:.1f}%, RSS {r.payload['rss_kb_peak']/1024:.0f}MB")
-
-for r in l3_records:
-    print(f"Task {r.span_id}: IPC {r.payload.get('ipc', 'N/A')}, Cache miss {r.payload.get('cache_miss_pct', 'N/A'):.2f}%")
+l1 = [r for r in ctx.records if r.layer == "l1"]
+l3 = [r for r in ctx.records if r.layer == "l3"]
 ```
 
-**Output:**
-```
-Task run-abc::linalg: CPU 99.1%, RSS 305MB
-Task run-abc::linalg: IPC 0.71, Cache miss 2.00%
-Task run-abc::compile: CPU 87.3%, RSS 1204MB
-Task run-abc::compile: IPC 1.24, Cache miss 5.32%
-```
+`examples/run_synthetic_l1_l3.py` is this example, complete.
 
-**Zero cross-layer wiring required.** Each layer emits independently; analyzers compose them downstream.
+## Adding a layer
 
----
+Implement the four methods and the `name` and `layer` attributes, register the class on
+the `agentsysperf.measurements` entry-point group, and `agentsysperf list` discovers it;
+a profile that names it collects it. `PLUGIN_DEVELOPMENT.md` has the template and the
+rules (no-argument construction, `pmu_exclusive` and `node_scoped` for layers that need
+them, a stated `skip_reason` instead of a zero). `src/agentsysperf/measurements/l1_subspan/probe.py`
+is the simplest complete implementation to read first; `power/probe.py` is the pattern
+for a node-scoped sampler that is inert without its tool.
 
-## Storage and Analysis
+## Not shipped
 
-**Serialization:** On `RunContext.stop()`, all MeasurementRecords are serialized to `{output_dir}/measurement_records.json`:
-
-```json
-[
-  {
-    "span_id": "run-abc::task-1",
-    "layer": "l1",
-    "payload": {
-      "duration_us": 2014332,
-      "cpu_time_s": 1.98,
-      "cpu_pct_mean": 99.1,
-      ...
-    }
-  },
-  {
-    "span_id": "run-abc::task-1",
-    "layer": "l3",
-    "payload": {
-      "ipc": 0.708,
-      "cache_miss_pct": 2.0,
-      ...
-    }
-  }
-]
-```
-
-**Analysis:** Analyzers consume these records (see `src/analyzers/`):
-
-```python
-from src.analyzers import CPUBoundAnalyzer, CacheAnalyzer
-
-cpu_analyzer = CPUBoundAnalyzer()
-cache_analyzer = CacheAnalyzer()
-
-# Load records from JSON
-with open(output_dir / "measurement_records.json") as f:
-    records = [MeasurementRecord(**r) for r in json.load(f)]
-
-# Derive insights
-cpu_results = list(cpu_analyzer.analyze(records))
-cache_results = list(cache_analyzer.analyze(records))
-
-# Example: "Task 'linalg' is memory-bound (IPC=0.71), L3-resident (98% hit rate)"
-```
-
----
-
-## Known Limitations
-
-1. **L3 multi-socket attribution:** System-wide perf dilutes counts by all cores; use `target="self"` or cgroups for accurate per-task counts on large machines
-
-2. **L5 vendor events blocked:** No AMX/TMUL/oneDNN counters until Intel PMU codes available
-
-3. **Network metrics missing:** Phase 2 work (NetworkTelemetry Protocol, not a Measurement layer)
-
-4. **TMA counters not default:** Top-down Microarchitecture Analysis events (frontend-bound, backend-bound) require explicit opt-in via custom event list
-
-5. **eBPF/BCC requirement for L4 GIL:** Requires kernel >=4.4, bpftrace installed (not available in all container environments)
-
----
-
-## Next Steps
-
-**Phase 1 (Week 1-4, ⭐ CRITICAL PATH):** Analyzer Protocol + Core Analyzers
-- CPUBoundAnalyzer: L1+L3 → "core-bound" | "memory-bound" verdict
-- CacheAnalyzer: L3 → dominant cache tier
-- MemoryLeakAnalyzer: L1 RSS growth → leak detection
-
-**Phase 2 (Week 2-5, parallel):** NetworkTelemetry Protocol
-- HTTPXTelemetry reference implementation
-- Terminal-Bench integration
-
-**Phase 3 (Week 5-9, ⭐ CRITICAL PATH):** Recommender Protocol + Xeon SKU database
-- Map analysis insights → SKU recommendations
-
-**Phase 5 (Week 10-15, ⭐ CRITICAL PATH):** Real benchmark adapters
-- Terminal-Bench, SWE-Bench integration
-
-**L5 unblocked when:** Intel PMU event codes obtained (reach out to the Intel perf team)
-
----
-
-**Last updated:** 2026-05-28  
-**Status:** L1+L3 implemented and validated, L2/L4/L5 planned, Network metrics pending Phase 2
+- **Call-stack profiles** (py-spy or `perf record` flame graphs per span) and
+  **scheduler/SMT diagnostics** (`perf sched`, migrations, GIL hold time) are not layers
+  here; both would be opt-in because of their cost.
+- **Socket uncore counters** (memory bandwidth per channel, interconnect traffic) are not
+  collected by any shipped layer; `perfspect` reports PerfSpect's derived bandwidth
+  figures where PerfSpect supports the host, and that is the only bandwidth number here.
+- **Request-scoped network telemetry** (DNS, TLS, time-to-first-byte of the agent's LLM
+  calls) is not built; `net` is span-scoped and counts the task container's traffic, not
+  the agent's. The `network_latency` analyzer says so when a phase is latency-limited
+  rather than inventing a number.
+- **Deeper vendor telemetry** (EMON-based) is out of the core; a separately installed
+  plugin can register itself on the same entry-point group and participates in the PMU
+  election like any other layer (`AGENTSYSPERF_DISABLE_EMON` stands it down).

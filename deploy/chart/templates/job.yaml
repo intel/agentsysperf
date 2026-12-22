@@ -1,0 +1,606 @@
+{{- /*
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+*/ -}}
+
+{{- /*
+Under the toolkit the store is the contract's Secret, toolkit.storeSecret, and it wins
+over every postgresql.* value. Taking one anyway was silent: postgresql.deploy=true
+rendered a bundled server, its Secret and a wait for it, while the Job's rows went to the
+shared store. So the combination is refused, with or without a run, naming the way to a
+separate store.
+*/}}
+{{- if .Values.toolkit.enabled }}
+{{- $pg := .Values.postgresql }}
+{{- $set := list }}
+{{- if $pg.deploy }}{{ $set = append $set "postgresql.deploy=true" }}{{ end }}
+{{- if $pg.url }}{{ $set = append $set "postgresql.url" }}{{ end }}
+{{- if $pg.urlSecret.secretName }}{{ $set = append $set "postgresql.urlSecret.secretName" }}{{ end }}
+{{- if $set }}
+{{- fail (printf "toolkit.enabled writes every run to the toolkit's store (Secret %s, key dsn), and %s would not change that. For a separate store under the toolkit, put its URL in a Secret under key dsn and pass --set toolkit.storeSecret=<that Secret>; postgresql.* chooses the store only with toolkit.enabled=false." .Values.toolkit.storeSecret (join ", " $set)) }}
+{{- end }}
+{{- end }}
+{{/* Not `.Values.run.enabled | default true`: `false | default true` is true, because
+     Go templates treat false as empty. The value is declared in values.yaml instead. */}}
+{{- if .Values.run.enabled }}
+{{- $dev := .Values.devRepoMount.enabled }}
+{{- $mode := .Values.persistence.mode }}
+{{- if not (has $mode (list "pvc" "hostPath" "ephemeral")) }}
+{{- fail (printf "persistence.mode must be pvc, hostPath or ephemeral; got %q" $mode) }}
+{{- end }}
+{{- $pvc := eq $mode "pvc" }}
+{{- $hostPath := eq $mode "hostPath" }}
+{{- $fanout := gt (int .Values.run.parallelism) 1 }}
+{{/*
+hostPath + fan-out would write each shard to <real store>/shard-N, which is exactly
+where the dashboard does NOT look — the whole reason to choose hostPath is that rows
+land in ~/.agentsysperf/results.db. Refuse rather than produce invisible results.
+*/}}
+{{- if and $hostPath $fanout }}
+{{- fail "persistence.mode=hostPath with run.parallelism>1 writes each shard to a shard-N subdir of the real store, so the dashboard will not see the rows. Use mode=pvc for fan-out, or parallelism=1." }}
+{{- end }}
+{{/* A fan-out Job fails a shard on its own with backoffLimitPerIndex (below). An API
+     server before 1.29 drops the field, and the Job would retry failed shards instead. */}}
+{{- if and $fanout (semverCompare "<1.29-0" .Capabilities.KubeVersion.Version) }}
+{{- fail (printf "run.parallelism>1 needs Kubernetes 1.29 or later; this cluster is %s. The fan-out Job fails a shard without stopping the others through backoffLimitPerIndex, which an older API server drops, and the Job would then retry failed shards and write their runs twice. Use run.parallelism=1 here." .Capabilities.KubeVersion.Version) }}
+{{- end }}
+{{/*
+The node paths are the operator's own directories, so the chart ships no default for
+them: a default would be some other operator's home. Named or the render refuses.
+*/}}
+{{- if $hostPath }}
+{{- $_ := required "persistence.mode=hostPath needs persistence.hostPath.results: the node directory holding the operator's store (e.g. /home/<user>/.agentsysperf)" .Values.persistence.hostPath.results }}
+{{- $_ := required "persistence.mode=hostPath needs persistence.hostPath.harborCache: the node directory holding harbor's task cache (e.g. /home/<user>/.cache/harbor)" .Values.persistence.hostPath.harborCache }}
+{{- end }}
+{{- if $dev }}
+{{- $_ := required "devRepoMount.enabled needs devRepoMount.hostPath: the checkout's path on the node" .Values.devRepoMount.hostPath }}
+{{- $_ := required "devRepoMount.enabled needs devRepoMount.harborCacheHostPath: harbor's task cache on the node" .Values.devRepoMount.harborCacheHostPath }}
+{{- end }}
+{{/*
+The PostgreSQL result store, if one is configured. The URL comes from exactly one of
+three sources, in precedence order: the bundled server (postgresql.deploy=true,
+derived), a Secret (postgresql.urlSecret.secretName, injected via secretKeyRef so the
+password never lands in the pod spec — this is how the toolkit wires pgvector), or the
+literal postgresql.url. With none of them the driver writes the SQLite results.db under
+$AGENTSYSPERF_HOME below, which is what the persistence modes are built around — so
+this does not fail. An AGENTSYSPERF_STORE_DSN in extraEnv also selects Postgres, and
+takes precedence over this URL. Under toolkit.enabled none of the three is set (refused
+above) and the Secret is toolkit.storeSecret.
+*/}}
+{{- $useStoreSecret := and (not .Values.postgresql.deploy) .Values.postgresql.urlSecret.secretName }}
+{{- $storeUrl := include "agentsysperf.postgresUrl" . }}
+{{/*
+Paths are derived once here so the env and the mounts cannot drift apart. pvc keeps the
+store under a results/ subdirectory of the claim; ephemeral matches the image's own ENV
+defaults; under hostPath the mounted directory IS the store root, so nothing is appended.
+*/}}
+{{- $home := ternary "/work/harbor-home" "/work/home" (or $pvc $hostPath) }}
+{{/*
+Non-root by default (values.yaml podSecurityContext). Under hostPath the directories are the
+operator's, so the pod runs as their owner, persistence.hostPathRunAs: 0:0 is root, as
+before, and root keeps its default capabilities, or it could not write files it does not own.
+Dev mode likewise: the checkout and its venv are the operator's, often under a home directory
+that only its owner can enter (mode 0750 on Ubuntu since 21.04).
+*/}}
+{{- $psc := deepCopy (.Values.podSecurityContext | default dict) }}
+{{- $csc := deepCopy (.Values.securityContext | default dict) }}
+{{- if or $hostPath $dev }}
+{{- $runAs := toString .Values.persistence.hostPathRunAs }}
+{{- if not (regexMatch "^[0-9]+:[0-9]+$" $runAs) }}
+{{- fail (printf "persistence.hostPathRunAs must be uid:gid, the owner of the persistence.hostPath directories (or the devRepoMount checkout) on the node (0:0 runs as root); got %q" $runAs) }}
+{{- end }}
+{{- $uid := atoi (first (splitList ":" $runAs)) }}
+{{- $gid := atoi (last (splitList ":" $runAs)) }}
+{{- $_ := set $psc "runAsUser" $uid }}
+{{- $_ := set $psc "runAsGroup" $gid }}
+{{- $_ := set $psc "runAsNonRoot" (ne $uid 0) }}
+{{- $_ := unset $psc "fsGroup" }}
+{{- if eq $uid 0 }}{{- $_ := unset $csc "capabilities" }}{{- end }}
+{{- end }}
+{{- $storeRoot := ternary "/work/results" "/work" (or $pvc $hostPath) }}
+{{/*
+Fan-out gives each pod its own store under the SHARED volume. $(SHARD) is expanded by
+the kubelet from the env var declared just above it, which is why the ordering in the
+env list is load-bearing and why this needs no `sh -c` wrapper to interpolate.
+
+Under hostPath nothing is appended: the mounted directory is already the store root
+(~/.agentsysperf), and appending would put the db one level below where every reader
+of it looks.
+*/}}
+{{- $store := $storeRoot }}
+{{- if $fanout }}
+{{- $store = printf "%s/shard-$(SHARD)" $storeRoot }}
+{{- else if not $hostPath }}
+{{- $store = printf "%s/agentsysperf" $storeRoot }}
+{{- end }}
+{{/*
+The agent-toolkit contract (values.yaml `toolkit`): the cluster's facts come from one
+ConfigMap published once per cluster, so no value below is cluster-specific. Read at install
+time; clusterEnvValues stands in for it where there is no cluster (helm template).
+*/}}
+{{- $tk := .Values.toolkit }}
+{{- $cluster := dict }}
+{{- if $tk.enabled }}
+{{- if ne .Release.Namespace "agent-sandbox-system" }}
+{{- fail (printf "toolkit.enabled: install into agent-sandbox-system, not %s — the driver creates its Sandboxes there, and its owner references and RBAC cannot cross namespaces." .Release.Namespace) }}
+{{- end }}
+{{- $cluster = $tk.clusterEnvValues }}
+{{- if not $cluster }}
+{{- $cm := lookup "v1" "ConfigMap" .Release.Namespace $tk.clusterEnv }}
+{{- if not $cm }}
+{{- fail (printf "toolkit.enabled: ConfigMap %s/%s not found. Create the cluster contract first (docs/TOOLKIT_ONBOARDING.md section 2). helm template and a client-side --dry-run cannot read the cluster: use --dry-run=server." .Release.Namespace $tk.clusterEnv) }}
+{{- end }}
+{{- $cluster = $cm.data }}
+{{- end }}
+{{- /* The contract's version (absent = 1). This chart reads version 1; another major has
+     renamed or redefined keys, which would be read under their old meaning. The same
+     number is agentsysperf.cluster_config.CONTRACT_VERSION. */}}
+{{- $cv := get $cluster "AGENTSYSPERF_CONTRACT_VERSION" | toString | trim | default "1" }}
+{{- if not (regexMatch "^[0-9]+([.][0-9]+)?$" $cv) }}
+{{- fail (printf "toolkit.enabled: %s has AGENTSYSPERF_CONTRACT_VERSION=%q, which is not a contract version (N or N.M); this chart reads contract version 1." $tk.clusterEnv $cv) }}
+{{- end }}
+{{- $major := first (splitList "." $cv) | atoi }}
+{{- if ne $major 1 }}
+{{- fail (printf "toolkit.enabled: %s declares contract version %s (AGENTSYSPERF_CONTRACT_VERSION), and this chart (%s-%s) reads contract version 1: install the agentsysperf release that reads version %d, or publish the contract at version 1." $tk.clusterEnv $cv .Chart.Name .Chart.Version $major) }}
+{{- end }}
+{{- end }}
+{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- $pullPolicy := .Values.image.pullPolicy }}
+{{- $sa := include "agentsysperf.serviceAccountName" . }}
+{{- $nodeSelector := .Values.nodeSelector }}
+{{- $tolerations := .Values.tolerations }}
+{{- if $tk.enabled }}
+{{- $image = $tk.image | default (get $cluster "AGENTSYSPERF_DRIVER_IMAGE") }}
+{{- if not $image }}
+{{- fail (printf "toolkit.enabled: %s has no AGENTSYSPERF_DRIVER_IMAGE" $tk.clusterEnv) }}
+{{- end }}
+{{- $pullPolicy = get $cluster "AGENTSYSPERF_IMAGE_PULL_POLICY" | default "IfNotPresent" }}
+{{- $sa = get $cluster "AGENTSYSPERF_DRIVER_SA" | required (printf "toolkit.enabled: %s has no AGENTSYSPERF_DRIVER_SA" $tk.clusterEnv) }}
+{{- /* Your nodeSelector wins key by key; the toolkit's says where the images are. */}}
+{{- $nodeSelector = merge (deepCopy .Values.nodeSelector) (fromJson (get $cluster "AGENTSYSPERF_NODE_SELECTOR" | default "{}")) }}
+{{- $tolerations = concat .Values.tolerations (fromJsonArray (get $cluster "AGENTSYSPERF_TOLERATIONS" | default "[]")) }}
+{{- end }}
+{{- /* The router token's Secret: the contract may name it (a router that authenticates
+     another way needs another Secret, e.g. a ServiceAccount token); otherwise
+     router.token.* as before. */}}
+{{- $routerSecret := .Values.router.token.secretName }}
+{{- $routerSecretKey := .Values.router.token.secretKey }}
+{{- if $tk.enabled }}
+{{- $routerSecret = get $cluster "AGENTSYSPERF_ROUTER_TOKEN_SECRET" | default $routerSecret }}
+{{- $routerSecretKey = get $cluster "AGENTSYSPERF_ROUTER_TOKEN_SECRET_KEY" | default $routerSecretKey }}
+{{- end }}
+{{- $useStoreSecret = or $useStoreSecret $tk.enabled }}
+{{- $storeSecretName := ternary $tk.storeSecret .Values.postgresql.urlSecret.secretName $tk.enabled }}
+{{- $storeSecretKey := ternary "dsn" .Values.postgresql.urlSecret.secretKey $tk.enabled }}
+{{/*
+run-streams as a ladder (values.yaml `streams`): the command, its env and the pod's
+size are all derived from the same block so they cannot disagree.
+*/}}
+{{- $streams := .Values.streams }}
+{{- $command := ternary .Values.devRepoMount.command .Values.run.command $dev }}
+{{- $args := include "agentsysperf.runArgs" (dict "run" .Values.run "cluster" $cluster) | fromJsonArray }}
+{{- $resources := .Values.resources }}
+{{- /*
+Task-pod placement is a cluster fact, so a run needs no value for it: on a
+role-separated cluster the old default (the driver's own node) silently put the
+sandboxes on the driver node. Resolved in _helpers.tpl, shared with NOTES.txt.
+*/}}
+{{- $place := include "agentsysperf.taskPlacement" (dict "streams" $streams "cluster" $cluster) | fromJson }}
+{{- $placeNodes := $place.nodes }}
+{{- $placeSource := $place.source }}
+{{- $placement := $place.placement }}
+{{- $pool := $place.pool }}
+{{- if $streams.enabled }}
+{{- if eq $placement "lockstep" }}
+{{- fail "streams.placement=lockstep (one driver per node, rungs stepped together) is not available as a Job yet: run scripts/run-streams/multinode_lockstep.sh from a host, or one pinned release per node (rungs then are not synchronized)." }}
+{{- end }}
+{{- if not (has $placement (list "pinned" "spread")) }}
+{{- fail (printf "streams.placement must be pinned or spread; got %q" $placement) }}
+{{- end }}
+{{- if and (eq $placement "spread") (lt (len $placeNodes) 2) }}
+{{- fail (printf "streams.placement=spread needs two or more nodes; %s names %d" ($placeSource | default "streams.nodes") (len $placeNodes)) }}
+{{- end }}
+{{- if and (eq $placement "pinned") (gt (len $placeNodes) 1) }}
+{{- fail (printf "streams.placement=pinned takes at most one node; %s names %d — use placement=spread for several" $placeSource (len $placeNodes)) }}
+{{- end }}
+{{- if not $streams.rungs }}
+{{- fail "streams.rungs is empty" }}
+{{- end }}
+{{- if and $streams.requireReplay (not $streams.replay) }}
+{{- fail "streams.replay is empty, and this preset replays recorded LLM turns: the image ships no fixture (fixtures/ holds only a placeholder whose every lookup misses). Record one with `agentsysperf run -b terminal-bench --tasks <tasks> --record fixture.jsonl`, mount it where the driver pod can read it, and pass --set streams.replay=<its path in the pod>; for a live model use presets/streams-live.yaml with streams.model" }}
+{{- end }}
+{{- if and (not $streams.replay) (not $streams.model) }}
+{{- fail "streams.replay is empty (a live-LLM ladder) but streams.model is not set: name a model the endpoint serves, e.g. openai/<gateway model id>" }}
+{{- end }}
+{{- $rungs := list }}
+{{- $maxRung := 0 }}
+{{- range $streams.rungs }}
+{{- $rungs = append $rungs (toString (int .)) }}
+{{- if gt (int .) $maxRung }}{{ $maxRung = int . }}{{ end }}
+{{- end }}
+{{- if not $dev }}
+{{- $command = list "agentsysperf" }}
+{{- end }}
+{{- $prefix := $streams.runIdPrefix | default (.Release.Name | replace "-" "_") }}
+{{- $args = list "run-streams" "--rungs" (join "," $rungs) "--tasks" (join "," $streams.tasks) "--stream-multiple" (toString $streams.streamMultiple) "--timeout" (toString (int $streams.timeout)) "--run-id" $prefix }}
+{{- with $streams.replay }}{{ $args = concat $args (list "--replay" .) }}{{ end }}
+{{- with $streams.model }}{{ $args = concat $args (list "--model" .) }}{{ end }}
+{{- if $streams.launchStagger }}{{ $args = concat $args (list "--launch-stagger" (toString $streams.launchStagger)) }}{{ end }}
+{{- $args = concat $args (list "-v") $streams.extraArgs }}
+{{- if not $resources }}
+{{- $cpu := add $streams.baseMilliCpu (mul $streams.perSlotMilliCpu $maxRung) }}
+{{- $mem := add $streams.baseMemoryMi (mul $streams.perSlotMemoryMi $maxRung) }}
+{{- /* No CPU limit: CFS throttling would inflate every phase the driver times. */}}
+{{- $resources = dict "requests" (dict "cpu" (printf "%dm" (int $cpu)) "memory" (printf "%dMi" (int $mem))) "limits" (dict "memory" (printf "%dMi" (div (mul $mem 3) 2))) }}
+{{- end }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Release.Revision is in the name because a Job's spec is IMMUTABLE: without it a
+  # second `helm upgrade` fails instead of starting a new run. The previous revision's
+  # Job is no longer in the release, so the upgrade deletes it (and stops it if it is
+  # still running); the result store, not `kubectl get jobs`, is the run history.
+  name: {{ include "agentsysperf.jobName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agentsysperf.labels" . | nindent 4 }}
+spec:
+{{- if $fanout }}
+  # Indexed, not plain parallelism: it gives each pod a stable completion index, which
+  # is how a pod knows which shard it is without a coordinator.
+  completionMode: Indexed
+  completions: {{ .Values.run.parallelism }}
+  parallelism: {{ .Values.run.parallelism }}
+  # A shard exits 1 when one of its tasks ended in an execution error. Past a Job-wide
+  # backoffLimit the Job controller fails the Job and terminates every other shard
+  # mid-task. Per index it fails only that shard (retried run.backoffLimit times, 0 by
+  # default: a retry writes a second run row), the rest run to their end, and the Job
+  # still ends Failed (reason FailedIndexes). No backoffLimit here: the controller
+  # checks it beside backoffLimitPerIndex, and left unset it defaults to no limit.
+  backoffLimitPerIndex: {{ .Values.run.backoffLimit }}
+  maxFailedIndexes: {{ .Values.run.parallelism }}
+{{- else }}
+  # 0 on purpose: a silent retry writes a second run row and makes "what did this Job
+  # measure" ambiguous. A failed Job should be visibly failed.
+  backoffLimit: {{ .Values.run.backoffLimit }}
+  completions: 1
+  parallelism: 1
+{{- end }}
+  {{- with .Values.run.ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ . }}
+  {{- end }}
+  {{- with .Values.run.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ . }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "agentsysperf.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $sa }}
+      terminationGracePeriodSeconds: {{ .Values.run.terminationGracePeriodSeconds }}
+      {{- with $psc }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.postgresql.deploy }}
+      initContainers:
+        # Block until the bundled Postgres accepts connections, so the driver's first
+        # open_store() does not race the database and abort with a StoreError.
+        - name: wait-for-postgres
+          image: {{ .Values.postgresql.image }}
+          command:
+            - sh
+            - -c
+            - until pg_isready -h {{ include "agentsysperf.postgresName" . }} -p 5432 -U {{ .Values.postgresql.auth.username }}; do echo "waiting for postgres"; sleep 2; done
+      {{- end }}
+      {{- with .Values.nodeName }}
+      # Pinning the pod also pins the measurement: placement affects every latency
+      # number, so prefer recording it over letting the scheduler choose silently.
+      nodeName: {{ . }}
+      {{- end }}
+      {{- with $nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: driver
+          {{- if $dev }}
+          image: {{ .Values.devRepoMount.image }}
+          {{- else }}
+          image: {{ $image }}
+          imagePullPolicy: {{ $pullPolicy }}
+          {{- end }}
+          {{- with $csc }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          command: {{ toJson $command }}
+          args: {{ toJson $args }}
+          {{- if or $tk.enabled .Values.envFrom }}
+          envFrom:
+            {{- if $tk.enabled }}
+            # Proxy, gateway/router/Langfuse/Pushgateway URLs: the cluster's, not ours.
+            # Explicit `env` below wins over any key here.
+            - configMapRef:
+                name: {{ $tk.clusterEnv }}
+            {{- end }}
+            {{- with .Values.envFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          env:
+            # Where this driver runs, from the downward API. FIRST, because later
+            # entries reference them as $(VAR), which the kubelet expands only from
+            # variables declared above. The node is provenance — placement moves every
+            # latency number — and the pod becomes the owner of the Sandboxes it
+            # creates, so deleting this Job deletes them too.
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Which chart and release rendered this Job: recorded in every run's
+            # provenance (run_driver._provenance), next to the image and its source ref.
+            - name: AGENTSYSPERF_CHART
+              value: {{ printf "%s-%s" .Chart.Name .Chart.Version | quote }}
+            - name: AGENTSYSPERF_RELEASE
+              value: {{ printf "%s/%d" .Release.Name (int .Release.Revision) | quote }}
+            # The image this container runs, recorded as the run's driver_image. Set
+            # here because it wins over an envFrom copy, and the contract's names another
+            # image under toolkit.image or devRepoMount.image. Under the toolkit the
+            # contract's is passed beside it, so a run shows when the two differ. The
+            # driver trusts this from chart 0.2.4 on, by AGENTSYSPERF_CHART above
+            # (storage/provenance.py chart_sets_driver_image): keep the two in step.
+            - name: AGENTSYSPERF_DRIVER_IMAGE
+              value: {{ ternary .Values.devRepoMount.image $image $dev | quote }}
+            {{- if $tk.enabled }}
+            - name: AGENTSYSPERF_CONTRACT_DRIVER_IMAGE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ $tk.clusterEnv }}
+                  key: AGENTSYSPERF_DRIVER_IMAGE
+                  optional: true
+            {{- end }}
+            - name: AGENTSYSPERF_OWNER_POD_NAME
+              value: "$(POD_NAME)"
+            - name: AGENTSYSPERF_OWNER_POD_UID
+              value: "$(POD_UID)"
+            - name: AGENTSYSPERF_HOST_ID
+              value: "$(NODE_NAME)/$(POD_NAME)"
+            {{- if $fanout }}
+            # MUST precede AGENTSYSPERF_HOME: the kubelet expands $(SHARD) only from env
+            # vars already declared above the one referencing it.
+            - name: SHARD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+            # The shards are ONE experiment: they hold Lease asp-experiment together under
+            # the Job's name (each its own run id would refuse its siblings), and the last
+            # shard out releases it (src/agentsysperf/launch/lease.py). Only for fan-out:
+            # a one-pod Job is its run, so its run id stays the holder people see.
+            - name: AGENTSYSPERF_EXPERIMENT_HOLDER
+              value: {{ include "agentsysperf.jobName" . | quote }}
+            {{- end }}
+            # The store, and harbor's cache via HOME. HOME is the ONLY lever on the
+            # latter: harbor hardcodes `Path("~/.cache/harbor").expanduser()` at import
+            # time, so it must be set before the process starts.
+            - name: AGENTSYSPERF_HOME
+              value: {{ $store }}
+            - name: HOME
+              value: {{ $home }}
+            # Hard rule, and set here rather than relied on from the image because dev
+            # mode runs a stock python image that does not carry it. Off EC2, boto3
+            # probes 169.254.169.254 on every call and times out at ~2.01 s, charged to
+            # the `act` phase — which once inverted PhaseProfiler's verdict. Must be
+            # exactly "true"; botocore ignores 1/yes.
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            # Same reason: without it litellm fetches its model-cost map from GitHub as
+            # the driver starts, and offline leaves a retry thread beside the tasks.
+            - name: LITELLM_LOCAL_MODEL_COST_MAP
+              value: "True"
+            # The PostgreSQL result store, when configured. Resolved in _helpers.tpl from
+            # either the bundled server (postgresql.deploy=true) or postgresql.url, so the
+            # value and any bundled server cannot drift. store_dsn() reads this var;
+            # unset, the driver writes results.db under AGENTSYSPERF_HOME.
+            {{- if $useStoreSecret }}
+            - name: AGENTSYSPERF_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $storeSecretName }}
+                  key: {{ $storeSecretKey }}
+            {{- else if $storeUrl }}
+            - name: AGENTSYSPERF_STORE_URL
+              value: {{ $storeUrl | quote }}
+            {{- end }}
+            {{- if .Values.postgresql.deploy }}
+            # The bundled server's URL has no password; libpq takes it from here.
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agentsysperf.postgresName" . }}
+                  key: POSTGRES_PASSWORD
+            {{- end }}
+            {{- if $dev }}
+            - name: PYTHONPATH
+              # <checkout>/src holds the package (src layout); the venv supplies its dependencies.
+              value: {{ printf "%s/src:%s/%s" .Values.devRepoMount.hostPath .Values.devRepoMount.hostPath .Values.devRepoMount.venvSitePackages }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"                    # the repo mount is read-only
+            {{- end }}
+            {{- if .Values.router.token.enabled }}
+            # The kubelet injects it, so the driver never needs `get secrets` — which is
+            # why that verb is absent from the RBAC. Strictly narrower than granting the
+            # Secret API.
+            - name: SANDBOX_ROUTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $routerSecret }}
+                  key: {{ $routerSecretKey }}
+                  optional: {{ .Values.router.token.optional }}
+            {{- end }}
+            {{- if $tk.enabled }}
+            # A non-admin gateway key; absent is fine for a replay run.
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tk.llmKeySecret }}
+                  key: OPENAI_API_KEY
+                  optional: true
+            {{- end }}
+            {{- if or $tk.enabled $streams.enabled }}
+            # Task pods get the driver's proxy env (from the contract), or their runtime
+            # bootstrap cannot pip-install and never answers; passed as an IP because a
+            # new pod's first DNS query is lost and retried after 5 s. No-ops without a
+            # proxy. For `run` and `run-streams` alike.
+            - name: AGENTSYSPERF_SANDBOX_PROXY_ENV
+              value: "1"
+            - name: AGENTSYSPERF_PROXY_AS_IP
+              value: "1"
+            {{- end }}
+            {{- if $streams.enabled }}
+            # The engine backend_ladder.sh selects, so a Job rung matches a host one.
+            - name: AGENTSYSPERF_ENGINE
+              value: k8s-sandbox
+            # image, not pool: pool pods cannot execute or score Terminal-Bench.
+            - name: AGENTSYSPERF_STREAM_PROVISION
+              value: image
+            - name: AGENTSYSPERF_STREAM_POOL
+              value: {{ $pool | quote }}
+            {{- if eq $placement "spread" }}
+            - name: AGENTSYSPERF_STREAM_NODES
+              value: {{ join "," $placeNodes | quote }}
+            {{- else }}
+            - name: AGENTSYSPERF_STREAM_NODE
+              value: {{ if $placeNodes }}{{ first $placeNodes | quote }}{{ else }}"$(NODE_NAME)"{{ end }}
+            {{- end }}
+            # Node-wide PMU layers cannot be attributed to one of N tasks.
+            - name: AGENTSYSPERF_DISABLE_PERFSPECT
+              value: "1"
+            - name: AGENTSYSPERF_DISABLE_EMON
+              value: "1"
+            {{- if $streams.nodeWindow }}
+            - name: AGENTSYSPERF_STREAM_NODE_WINDOW
+              value: "1"
+            {{- end }}
+            {{- else if $placeNodes }}
+            # A plain `run` puts its task pods where a ladder would (cli.py reads this
+            # when --sandbox-node is not given). Only when a node is named: with none,
+            # the pod stays unpinned, as it always was.
+            - name: AGENTSYSPERF_STREAM_NODE
+              value: {{ first $placeNodes | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- if $pvc }}
+            - name: results
+              mountPath: /work/results
+            - name: harbor-home
+              mountPath: {{ $home }}
+            {{- else if $hostPath }}
+            # The node's real store, mounted as the store ROOT: $AGENTSYSPERF_HOME is
+            # this path exactly, so results.db lands where the dashboard reads it.
+            - name: results
+              mountPath: /work/results
+            # HOME itself, writable whatever uid the pod runs as (hostPathRunAs); the
+            # cache below is mounted inside it.
+            - name: home
+              mountPath: {{ $home }}
+            # The cache DIRECTORY, not the home above it — harbor expands
+            # ~/.cache/harbor, so this has to sit at that exact spot under $HOME.
+            - name: harbor-cache
+              mountPath: {{ printf "%s/.cache/harbor" $home }}
+            {{- else }}
+            - name: work
+              mountPath: /work
+            {{- end }}
+            {{- if $dev }}
+            - name: repo
+              mountPath: {{ .Values.devRepoMount.hostPath }}
+              readOnly: true
+              {{- if not (or $pvc $hostPath) }}
+            # Read-only on purpose: resolving a task must not be able to mutate the
+            # host's cache from inside a pod.
+            - name: harbor-cache
+              mountPath: {{ printf "%s/.cache/harbor" $home }}
+              readOnly: true
+              {{- end }}
+            {{- end }}
+      volumes:
+        {{- if $pvc }}
+        - name: results
+          persistentVolumeClaim:
+            claimName: {{ include "agentsysperf.resultsClaim" . }}
+        - name: harbor-home
+          persistentVolumeClaim:
+            claimName: {{ include "agentsysperf.harborCacheClaim" . }}
+        {{- else if $hostPath }}
+        # Not created by this chart and not owned by it: these are the operator's own
+        # directories. `type: Directory` so a typo fails to schedule rather than
+        # silently creating an empty tree and reporting a run with no history.
+        - name: results
+          hostPath:
+            path: {{ .Values.persistence.hostPath.results }}
+            type: Directory
+        - name: harbor-cache
+          hostPath:
+            path: {{ .Values.persistence.hostPath.harborCache }}
+            type: Directory
+        - name: home
+          emptyDir: {}
+        {{- else }}
+        # emptyDir: results are verifiable in-pod but vanish with it. Enough for a smoke
+        # run, not for anything whose history matters.
+        - name: work
+          emptyDir: {}
+        {{- end }}
+        {{- if $dev }}
+        - name: repo
+          hostPath:
+            path: {{ .Values.devRepoMount.hostPath }}
+            type: Directory
+          {{- if not (or $pvc $hostPath) }}
+        - name: harbor-cache
+          hostPath:
+            path: {{ .Values.devRepoMount.harborCacheHostPath }}
+            type: Directory
+          {{- end }}
+        {{- end }}
+{{- end }}

@@ -28,7 +28,6 @@ agentsysperf run-streams \
   --slots 48 \
   --stream-multiple 2 \
   --replay /path/to/your/fixture.jsonl \
-  --ref 1 \
   --run-id task_sized_s48
 ```
 
@@ -36,9 +35,9 @@ The scheduler resolves task metadata and pre-pulls task images before any
 measured container starts. It creates one queue per task CPU-size class and
 assigns tasks only to matching slots.
 
-When `--tasks` is omitted, the default 23-task selection from
-`clean_tasks_23.txt` is used. Override with a comma-separated list to
-select specific tasks.
+When `--tasks` is omitted, the default 19-task selection from
+`clean_tasks_23.txt` is used (the file keeps 1.0's name). Override with a
+comma-separated list to select specific tasks.
 
 ## Sweep across slot counts
 

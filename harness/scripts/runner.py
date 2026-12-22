@@ -10,8 +10,7 @@
 """
 Local runner for AgentSysPerf harness — drives Harbor/Terminus-2 + TB2 on this host.
 
-Replaces the AWS SSM-based runner from agentic-benchmark-4 with direct
-subprocess execution. Orchestrates:
+Replaces an earlier AWS SSM-based runner with direct subprocess execution. Orchestrates:
   1. Start replay proxy (configured mode)
   2. Start monitoring (mpstat, vmstat, perf if available, Docker stats)
   3. Run Harbor with TB2 workload

@@ -1,0 +1,15 @@
+# The history baseline for `scripts/release/leak_check.py --commits`.
+#
+# The public release is a squashed export: one commit made from a reviewed tree, so the
+# history behind it never ships. The commit messages up to and including the commit
+# below are that earlier history (lab syncs and the branches merged into it); the
+# release gate does not scan them and they are not rewritten. Every commit after it,
+# starting with the one that added this file, is scanned along its first-parent line,
+# locally and in CI.
+#
+# A repository that does not contain this commit (the export itself, or a shallow
+# clone) is scanned over the whole requested range.
+#
+# One full commit id, never a branch or tag. Move it only forward, and only in a commit
+# that says why.
+1a8e143e19fcd97b4a71c8b1bf4fe250392c0b19

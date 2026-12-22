@@ -1,0 +1,197 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+#============================ end_copyright_notice =============================
+
+# Where the jobs run comes from the repository's Actions variables, not from this
+# file, so the file is the same in every copy of the repository:
+#   CI_RUNS_ON       the runner labels, as JSON (e.g. '["ubuntu-latest"]')
+#   CI_PYTHON_IMAGE  the image each job runs in, without its tag (e.g. 'python');
+#                    the job adds the Python version as the tag
+# A copy that does not set CI_RUNS_ON skips every job instead of failing at checkout.
+
+name: CI
+
+on:
+  push:
+    branches: ["main", "pre-rc/**", "maint/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  # Off EC2, botocore probes the instance-metadata address on every call and times
+  # out; the suite's preflight test checks for this and the runs it drives need it.
+  AWS_EC2_METADATA_DISABLED: "true"
+  NO_COLOR: "1"
+  COLUMNS: "200"
+
+jobs:
+  ruff:
+    name: ruff (bug-class rules)
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:3.12', vars.CI_PYTHON_IMAGE || 'python') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install "ruff==0.14.0"
+      - run: ruff check --no-cache .
+
+  install-smoke:
+    name: core-only install (${{ matrix.python }})
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:{1}', vars.CI_PYTHON_IMAGE || 'python', matrix.python) }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the core package only (no extras, non-editable)
+        run: pip install .
+      - name: Import and list from outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import agentsysperf.cli, agentsysperf.run_driver, agentsysperf.streams.orchestrator"
+          agentsysperf list
+          agentsysperf measurements profiles
+
+  tests:
+    name: tests (${{ matrix.python }})
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:{1}', vars.CI_PYTHON_IMAGE || 'python', matrix.python) }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      # The job container runs as another user than the one that owns the checkout;
+      # without this, git refuses the directory and the tests that read it fail.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # pip older than 25.1 (the python:3.12 image's) cannot resolve the extras:
+      # it backtracks into pandas 2.1.0's source build, which fails.
+      - run: python -m pip install --upgrade "pip>=25.1"
+      - name: Install with every extra the suite imports
+        run: pip install -e ".[dev,dashboard,analytics,sandbox,postgres,trace]"
+      - name: Run the suite
+        env:
+          AGENTSYSPERF_HOME: ${{ runner.temp }}/asp-home
+          AGENTSYSPERF_NODE_LEASE_PATH: ${{ runner.temp }}/node.lock
+        # load_sensitive tests assert on CPU utilisation thresholds and measure the
+        # runner's own load; they are run deliberately on a quiet machine, not here.
+        run: python -m pytest -q -p no:cacheprovider -rfEs -m "not load_sensitive" --junitxml=junit-${{ matrix.python }}.xml
+      - name: Scripts' own tests
+        run: python -m pytest -q -p no:cacheprovider scripts/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-${{ matrix.python }}
+          path: junit-${{ matrix.python }}.xml
+
+  helm:
+    name: helm charts
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:3.12', vars.CI_PYTHON_IMAGE || 'python') }}
+    timeout-minutes: 20
+    env:
+      HELM_VERSION: v3.20.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          BIN="${HOME}/.local/bin"
+          mkdir -p "${BIN}"
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 -C "${BIN}" linux-amd64/helm
+          echo "${BIN}" >> "$GITHUB_PATH"
+          "${BIN}/helm" version --short
+      - run: python -m pip install --upgrade "pip>=25.1"
+      - run: pip install -e ".[dev,dashboard,sandbox]"
+      - name: Lint both charts
+        run: |
+          helm lint deploy/chart
+          # Its defaults refuse to render (an Ingress with no login), so lint it with one named.
+          helm lint deploy/dashboard/chart --set ingress.basicAuth.secretName=lint
+      - name: Chart tests (they skip without helm; here they must run)
+        env:
+          AGENTSYSPERF_HOME: ${{ runner.temp }}/asp-home
+          AGENTSYSPERF_NODE_LEASE_PATH: ${{ runner.temp }}/node.lock
+        run: python -m pytest -q -p no:cacheprovider -rs src/agentsysperf/test_driver_chart.py src/agentsysperf/launch/test_k8s_jobs.py
+
+  bandit:
+    name: bandit (no HIGH or MEDIUM findings)
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:3.12', vars.CI_PYTHON_IMAGE || 'python') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install "bandit[toml]==1.9.4"
+      - run: bandit -c pyproject.toml -r src scripts examples deploy -ll
+
+  pip-audit:
+    name: pip-audit (requirements.txt)
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:3.12', vars.CI_PYTHON_IMAGE || 'python') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install "pip-audit==2.10.1"
+      # A cache directory of its own: platformdirs 4.14.6 and later refuse to create one
+      # under a HOME that another user can write to, which the job container's is.
+      # CVE-2026-137940 (pillow 13.0.0): no fixed release exists yet, and nothing here imports
+      # PIL. Accepted for 2.0.0 by the security review and listed in the CHANGELOG's known
+      # issues. Remove the exception with the pin that takes the fix.
+      - run: pip-audit -r requirements.txt --no-deps --disable-pip --cache-dir "$(mktemp -d)" --ignore-vuln CVE-2026-137940
+
+  docs:
+    name: docs are current and public-safe
+    if: vars.CI_RUNS_ON != ''
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["ubuntu-latest"]') }}
+    container: ${{ format('{0}:3.12', vars.CI_PYTHON_IMAGE || 'python') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # As in the tests job: the leak check reads the commit history.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: pip install -e .
+      - name: docs/CLI.md matches the Typer app
+        run: python scripts/gen_cli_docs.py --check
+      - name: Every path a document names exists
+        run: python scripts/release/doc_refcheck.py
+      - name: Every code and config file carries the copyright and SPDX header
+        run: python scripts/release/add_spdx_headers.py --check
+      - name: No private addresses, home paths, internal hosts, markers or secrets
+        # The tree, plus the messages of the pushed or proposed commits: first-parent
+        # only, and only after scripts/release/history_baseline.txt (see that file). A
+        # pull request is read from its head commit, not from the merge ref checked out
+        # here: that ref's first parent is the base, so its first-parent line holds none
+        # of the pull request's commits. A new branch has no "before"; every commit
+        # after the baseline is read instead. A repository without the baseline commit
+        # is read over its whole history.
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          TIP="${{ github.event.pull_request.head.sha || github.sha }}"
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BASE" 2>/dev/null; then
+            python scripts/release/leak_check.py --commits "$BASE..$TIP"
+          else
+            python scripts/release/leak_check.py --commits "$TIP"
+          fi

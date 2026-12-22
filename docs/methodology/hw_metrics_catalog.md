@@ -100,7 +100,7 @@ attribution heuristic — clean only when the stage is core-pinned (the
 
 ---
 
-## 6. AMX / ISA path — the differentiator for this whole effort
+## 6. AMX / ISA path
 
 | Metric | Tells you | Gran. | Tool | Event family |
 |---|---|---|---|---|

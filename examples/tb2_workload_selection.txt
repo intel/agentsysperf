@@ -116,7 +116,7 @@ terminal-bench/hash-computation
 # - Medium: inference 40-70%, execution 30-50%
 # - Heavy: execution 60-80%, inference 15-30%
 
-# Xeon EMR advantages to highlight in report:
+# Xeon EMR properties the report can check:
 # - High IPC (>1.5) on CPU-bound tasks
 # - Large L3 cache reduces memory bottlenecks
 # - High memory bandwidth (DDR5-4800) for heavy workloads

@@ -9,13 +9,13 @@
 
 """Run TB2 workload benchmark with result storage and reporting.
 
-Executes 15 curated TB2 tasks (light/medium/heavy), stores results in SQLite,
-and generates PowerPoint report highlighting Xeon EMR performance.
+Executes 15 curated TB2 tasks (light/medium/heavy), stores results in the
+result store, and generates a PowerPoint report of the results.
 
 Usage:
     export OPENAI_API_KEY=sk-...
-    poetry run python examples/run_tb2_with_storage.py --workload all
-    poetry run python examples/run_tb2_with_storage.py --workload light
+    python examples/run_tb2_with_storage.py --workload all
+    python examples/run_tb2_with_storage.py --workload light
 """
 
 from __future__ import annotations
@@ -28,12 +28,13 @@ import sys
 import time
 from pathlib import Path
 
-from src.agent_loops.litellm_invoker import LiteLLMAgentInvoker
-from src.benchmarks.terminal_bench import TerminalBenchAdapter
-from src.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
-from src.protocols import discover_measurements, discover_analyzers
-from src.runner import RunContext, track_span
-from src.storage.sqlite_store import SQLiteResultStore
+from agentsysperf.agent_loops.litellm_invoker import LiteLLMAgentInvoker
+from agentsysperf.benchmarks.terminal_bench import TerminalBenchAdapter
+from agentsysperf.benchmarks.terminal_bench.harbor_loader import load_tasks_from_harbor_registry
+from agentsysperf.protocols import discover_measurements, discover_analyzers
+from agentsysperf.runner import RunContext, track_span
+from agentsysperf.home import store_dsn
+from agentsysperf.storage import open_store
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -188,11 +189,11 @@ def main() -> int:
     print(f"   {len(analyzers)} analyzers: {', '.join(analyzers.keys())}\n")
 
     # Initialize storage
-    store = SQLiteResultStore(output_dir=output_dir)
+    store = open_store(store_dsn())
     # Source the SKU from the host, not a literal — a hardcoded SKU mislabels
     # results on any other CPU (the most credibility-damaging field in a
-    # hardware benchmark). See STORAGE_IMPLEMENTATION_PLAN P2/P3.
-    from src.platform.detect import detect_platform
+    # hardware benchmark). See docs/STORAGE_LAYER.md.
+    from agentsysperf.platform.detect import detect_platform
     hardware_sku = detect_platform().model_name
     store.store_run_metadata(
         run_id=run_id,
@@ -209,7 +210,7 @@ def main() -> int:
     print("3. Running benchmark...\n")
     # Thread the SAME run_id into RunContext (it would otherwise mint its own
     # run-<uuid>, diverging from the store/Langfuse/Prometheus run_id). One id
-    # end-to-end is the cross-system join key — see STORAGE_IMPLEMENTATION_PLAN P2.
+    # end-to-end is the cross-system join key — see docs/STORAGE_LAYER.md §4.
     ctx = RunContext(
         run_id=run_id,
         measurements=list(measurements.values()),
@@ -292,9 +293,9 @@ def main() -> int:
     print(f"Passed: {passed_count}/{len(task_specs)}")
     print(f"Measurements: {len(ctx.records)} records")
     print(f"Analyzer verdicts: {len(analysis_results)}")
-    print(f"Database: {output_dir}/agentsysperf_results.db")
+    print(f"Store: {store.describe()}")
     print(f"\nNext: Generate report")
-    print(f"  poetry run python examples/generate_report.py {run_id} --output tb2_report.pptx")
+    print(f"  python examples/generate_report.py {run_id} --output tb2_report.pptx")
 
     return 0
 
