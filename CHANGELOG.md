@@ -19,6 +19,8 @@ components are now a separate plugin.
   abort` (default) fails the trial with a permanent `422 replay divergence`;
   `flag` continues. Any divergence stamps the run `status=invalid` (sweep
   cells `replay_valid=false`). Per-trial results: `GET /replay/stats`.
+  `run`, `run-streams` and `sweep run` take the option; `run-streams` names
+  each invalid task run and exits 1.
 - **Legacy fixtures are refused** for replay (no fingerprints, so validity
   cannot be checked) unless `--allow-unverified-fixture`; such runs are
   stored invalid/unverified. **Re-record existing fixtures.**
@@ -157,12 +159,16 @@ components are now a separate plugin.
 ### Security
 
 - Refreshed dependency pins in `requirements.txt`: aiohttp 3.14.5, certifi
-  2026.10.23, filelock 4.2.4, litellm 1.100.4, multidict 7.1.0, pillow 13.0.0,
+  2026.10.23, filelock 4.3.3, litellm 1.103.10, multidict 7.1.0, pillow 13.0.0,
   pyjwt 2.15.1, streamlit 1.66.1, urllib3 2.8.0 and yarl 1.25.1. This clears
-  the 81 advisories known on 2026-11-04 against the 1.0.0 pins;
-  `pip-audit -r requirements.txt` reports none. CVE-2026-114612 in litellm is in
-  the LiteLLM proxy server, which AgentSysPerf does not run; litellm moves to a
-  fixed version anyway.
+  the 81 advisories known on 2026-11-04 against the 1.0.0 pins, and the later
+  CVE-2026-89032 in litellm and 30 advisories in filelock. litellm's
+  CVE-2026-114612 (its proxy server) and CVE-2026-89032 (its semantic cache) are
+  in parts AgentSysPerf does not use; litellm moves to a fixed version anyway.
+- One known advisory remains: CVE-2026-137940 in pillow 13.0.0, which has no
+  fixed release yet.
+- `pyproject.toml` requires `litellm>=1.103.10,<1.104`, so an install without
+  `requirements.txt` gets a fixed version too.
 - If you installed 1.0.0 from `requirements.txt`, reinstall from the 1.0.1 file
   (`pip install -r requirements.txt`): updating the source does not update the
   packages already in your environment.
