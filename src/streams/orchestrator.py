@@ -556,6 +556,9 @@ def _worker(args: _WorkerArgs) -> None:
             "oracle_failures": (
                 summary.oracle_failures if summary is not None else 0
             ),
+            "invalid_reasons": (
+                list(summary.invalid_reasons) if summary is not None else []
+            ),
             "error": f"{type(error).__name__}: {error}" if error else None,
             "cleanup": cleanup_report,
             "docker_storage_before": storage_before,

@@ -883,6 +883,14 @@ def run_streams(
         "--replay",
         help="Replay fixture. Without it, calls use the live model without recording.",
     ),
+    on_divergence: str = typer.Option(
+        "abort", "--on-divergence",
+        help="--replay: abort (fail a task whose command output differs from the "
+             "recording) | flag (keep going; the task run is stored as invalid)"),
+    allow_unverified_fixture: bool = typer.Option(
+        False, "--allow-unverified-fixture",
+        help="--replay a legacy fixture with no observation fingerprints "
+             "(each task run is stored as invalid/unverified)"),
     timeout: int = typer.Option(3600, "--timeout", min=1,
                                 help="Per-task wall-clock cap in seconds"),
     max_turns: int = typer.Option(
@@ -940,6 +948,9 @@ def run_streams(
             )
             raise typer.Exit(1)
 
+    if on_divergence not in ("abort", "flag"):
+        console.print("[red]--on-divergence must be abort or flag.[/red]")
+        raise typer.Exit(1)
     task_names = [name.strip() for name in tasks.split(",") if name.strip()]
     if not task_names:
         console.print("[red]--tasks must include at least one task name.[/red]")
@@ -974,6 +985,8 @@ def run_streams(
         output_dir=output,
         replay_mode="replay" if replay else "off",
         fixture=replay,
+        on_divergence=on_divergence,
+        allow_unverified_fixture=allow_unverified_fixture,
         dataset_name=dataset,
         dataset_ref=ref,
     )
@@ -1019,7 +1032,8 @@ def run_streams(
         and not result.get("error")
         and not result.get("execution_failures", 0)
     ]
-    style = "red" if execution_failures else ("yellow" if oracle_failures else "green")
+    invalid = [result for result in results if result.get("invalid_reasons")]
+    style = "red" if execution_failures or invalid else ("yellow" if oracle_failures else "green")
     console.print(
         f"[{style}]{len(results)} task runs complete: "
         f"{passed}/{len(results)} passed.[/{style}]"
@@ -1037,7 +1051,13 @@ def run_streams(
             f"{result['passed']}/{result['total']} {outcome} passed "
             "(recorded; non-fatal for stream execution)[/yellow]"
         )
-    if execution_failures:
+    for result in invalid:
+        console.print(
+            f"{result['task']}: INVALID, not comparable: "
+            f"{'; '.join(result['invalid_reasons'])}",
+            style="red", markup=False,
+        )
+    if execution_failures or invalid:
         raise typer.Exit(1)
 
 

@@ -29,6 +29,8 @@ def test_run_streams_help_exposes_only_task_sized_controls():
         "--run-id",
         "--output",
         "--replay",
+        "--on-divergence",
+        "--allow-unverified-fixture",
         "--verbose",
         "--dataset",
         "--ref",
@@ -59,6 +61,36 @@ def test_run_streams_help_exposes_only_task_sized_controls():
     assert "--full" not in result.output
     assert "--record" not in result.output
     assert "--upstream" not in result.output
+
+
+def test_run_streams_passes_the_replay_checks_to_the_run(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_run(cfg, task_names, **_kwargs):
+        seen.append((cfg.on_divergence, cfg.allow_unverified_fixture))
+        return [{"task": task_names[0], "stream_id": 0, "passed": 1,
+                 "total": 1, "error": None}]
+
+    monkeypatch.setattr(streams, "run_task_sized_streams", fake_run)
+    base = ["run-streams", "--slots", "1", "--tasks", "t",
+            "--replay", str(tmp_path / "f.jsonl")]
+    for extra in ([], ["--on-divergence", "flag", "--allow-unverified-fixture"]):
+        result = CliRunner().invoke(app, base + extra)
+        assert result.exit_code == 0, result.output
+    assert seen == [("abort", False), ("flag", True)]
+
+    result = CliRunner().invoke(app, base + ["--on-divergence", "ignore"])
+    assert result.exit_code == 1
+    assert len(seen) == 2
+
+
+def test_run_streams_reports_an_invalid_task_run_and_fails(monkeypatch):
+    monkeypatch.setattr(streams, "run_task_sized_streams", lambda *_a, **_k: [
+        {"task": "t", "stream_id": 0, "passed": 1, "total": 1, "error": None,
+         "invalid_reasons": ["replay unverified"]}])
+    result = CliRunner().invoke(app, ["run-streams", "--slots", "1", "--tasks", "t"])
+    assert result.exit_code == 1
+    assert "INVALID" in result.output and "replay unverified" in result.output
 
 
 def test_run_streams_without_tasks_uses_the_default_23_task_file(monkeypatch):
