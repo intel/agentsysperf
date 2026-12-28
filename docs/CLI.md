@@ -250,7 +250,7 @@ Generate a report for a run from the canonical store.
 
 Examples:
     agentsysperf report dashboard_demo --format md
-    agentsysperf report dashboard_demo --format pptx --out /tmp/report.pptx
+    agentsysperf report dashboard_demo --format pptx --out /tmp/report.pptx   # needs a pptx plugin
 
 | Argument | Type | Purpose |
 |---|---|---|
@@ -258,8 +258,9 @@ Examples:
 
 | Option | Type | Default | Purpose |
 |---|---|---|---|
-| `--format` | str | md | Report format: 'md' or 'pptx' |
+| `--format` | str | md | Report format: md (core) or any format an installed report-generator plugin provides (e.g. pptx via plugins/intel) |
 | `--out` | path |  | Output path (default: <run_id>.<ext>) |
+| `--generator` | str |  | Report-generator plugin to use when several provide --format (`agentsysperf list` shows them) |
 
 ## `agentsysperf run`
 
@@ -296,9 +297,9 @@ failed and says which, so the run can hold fewer than -n.
 
 | Option | Type | Default | Purpose |
 |---|---|---|---|
-| `--benchmark`, `-b` | str | terminal-bench | Benchmark: terminal-bench \| swe-bench \| synthetic_cpu |
+| `--benchmark`, `-b` | str | terminal-bench | Benchmark: terminal-bench \| swe-bench \| synthetic_cpu, or any installed adapter (`agentsysperf benchmarks list`) |
 | `--allow-profile-mismatch` | flag |  | Run even if the measurement profile's requirements are unmet (e.g. a live LLM under a profile that requires replay). The run is stored as measurement_profile_satisfied=False and is NOT comparable. |
-| `--measurement-profile` | str |  | Which measurement layers to collect (see `agentsysperf measurements profiles`). Omitted = every discovered layer. Use 'baseline' for cross-vendor comparisons. NOT --profile: that name is reserved for the OptimizationProfile plugins, which are a different thing. |
+| `--measurement-profile` | str |  | Which measurement layers to collect (see `agentsysperf measurements profiles`). Omitted = every discovered layer. Use 'baseline' for cross-vendor comparisons. NOT --profile, which names the host tuning the run is taken under. |
 | `--model` | str | gpt-4o-mini | LiteLLM model (terminal-bench) |
 | `--num-tasks`, `-n` | int |  | Run the first N tasks |
 | `--full` | flag |  | Run all tasks in the dataset |
@@ -320,6 +321,10 @@ failed and says which, so the run can hold fewer than -n.
 | `--sandbox-provision` | str |  | Sandbox pod source: auto (default) \| image (task's own image, scorable) \| pool (generic warm pod) |
 | `--sandbox-node` | str |  | Pin sandbox pods to this node (placement must be deterministic to compare runs) |
 | `--agent` | str |  | Agent invoker (see `agentsysperf agents list`). Default: litellm, or noop for synthetic |
+| `--adapter-arg`, `-A` | str |  | KEY=VALUE passed to the benchmark adapter's constructor (repeatable; VALUE parsed as JSON when it parses, else a string), e.g. -A subset=verified -A split=test |
+| `--on-divergence` | str | abort | --replay: abort (fail a task whose command output differs from the recording) \| flag (keep going; the run is stored as invalid) |
+| `--allow-unverified-fixture` | flag |  | --replay a legacy fixture with no observation fingerprints (the run is stored as invalid/unverified) |
+| `--profile` | str |  | Optimization profile to run under (`agentsysperf profiles list`). Its host preconditions are checked before the run and its engagement counters verified; a profile that cannot be verified aborts the run. Omitted: the run is recorded as 'uncontrolled'. |
 | `--verbose`, `-v` | flag |  | Show INFO logs, including why a probe or analyzer skipped |
 
 ## `agentsysperf run-streams`
@@ -347,6 +352,8 @@ before any rung.
 | `--stream-multiple` | float range | 2.0 | Target task waves per planned worker slot |
 | `--model` | str | openai/agentsysperf-proxy | LiteLLM model |
 | `--replay` | path |  | Replay fixture. Without it, calls use the live model without recording. |
+| `--on-divergence` | str | abort | --replay: abort (fail a task whose command output differs from the recording) \| flag (keep going; its run is stored as invalid) |
+| `--allow-unverified-fixture` | flag |  | --replay a legacy fixture with no observation fingerprints (every task run is stored as invalid/unverified) |
 | `--timeout` | int range | 3600 | Per-task wall-clock cap in seconds |
 | `--max-turns` | int range | 1000000 | Maximum agent turns per task |
 | `--launch-stagger` | float range | 0.0 | Seconds to wait between worker starts |
@@ -437,6 +444,9 @@ Examples:
 | `--fixture` | path |  | Recorded replay fixture (required for --llm-mode replay) |
 | `--dataset-path` | path |  | Load tasks from this local dir (one real directory per task) instead of the Harbor registry. Required on hosts without egress to raw.githubusercontent.com, and on hosts that reach it only through an HTTP proxy: harbor runs with NO_PROXY=* so its model calls reach the replay proxy |
 | `--llm-mode` | str | replay | replay \| off \| record |
+| `--command-wait` | str | fixed | Terminus-2 command wait: fixed (stock: sleep the model's duration) \| completion (wait for each shell command to finish; use for cross-CPU comparisons). Record and replay must match. |
+| `--on-divergence` | str | abort | Replay: abort (fail a trial whose command output differs from the recording) \| flag (keep going, mark the cell invalid) |
+| `--allow-unverified-fixture` | flag |  | Replay a legacy fixture with no observation fingerprints (cells are marked unverified/invalid) |
 | `--basis` | str | physical_cores | Density basis: physical_cores \| logical_cpus |
 | `--numa` | str | unpinned | NUMA policy: unpinned \| socket_pinned \| interleaved |
 | `--agent-timeout-multiplier` | float | 2.0 | Scale each task's agent timeout |

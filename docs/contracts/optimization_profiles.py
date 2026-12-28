@@ -8,11 +8,11 @@
 
 """
 =============================================================================
-AgentSysPerf — Reference Optimization Profiles  (base vs Xeon-optimized)
+AgentSysPerf — Reference Optimization Profiles  (base vs vendor-tuned)
 =============================================================================
 
 Six reference OptimizationProfilePlugin implementations. `base` is the
-portable reference; the rest progressively enable Xeon-specific
+portable reference; the rest progressively enable Intel-specific
 optimizations so a gain can be ATTRIBUTED to a specific axis rather than
 hidden inside one opaque "optimized" bundle.
 
@@ -288,7 +288,7 @@ class FullXeonProfile(OptimizationProfilePlugin):
                 "numa_remote_access_ratio_max": 0.15,
                 "accel_queue_depth_qat": 1.0,   # QAT actually receiving work
             },
-            notes="All axes on. The headline 'Xeon-optimized' arm. Only "
+            notes="All axes on. The headline 'vendor-tuned' arm. Only "
                   "valid if EVERY counter clears its threshold.",
         )
 

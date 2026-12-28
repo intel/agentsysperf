@@ -12,7 +12,7 @@ Generates an 8-12 slide presentation of a Terminal-Bench run's results, with
 analyzer insights and recommendations.
 
 Usage:
-    from agentsysperf.reporting.xeon_pptx import XeonPowerPointGenerator
+    from agentsysperf_intel.reporting.xeon_pptx import XeonPowerPointGenerator
     from agentsysperf.storage import open_store
 
     generator = XeonPowerPointGenerator()
@@ -662,7 +662,7 @@ Workload Distribution:
         elif any(kw in rec_lower for kw in ["cache", "l3", "l2", "l1"]):
             return "Cache Optimization"
         elif any(kw in rec_lower for kw in ["cpu", "core", "frequency", "sku"]):
-            return "Xeon SKU Selection"
+            return "CPU SKU Selection"
         elif any(kw in rec_lower for kw in ["hugepage", "isolcpus", "pinning"]):
             return "System Configuration"
         elif any(kw in rec_lower for kw in ["execution", "command", "async", "parallel"]):

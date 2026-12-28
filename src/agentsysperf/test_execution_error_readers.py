@@ -149,7 +149,8 @@ def test_the_markdown_report_does_not_give_a_dead_endpoint_a_scored_header(seede
 
 def test_the_pptx_title_slide_and_task_table_count_errors_apart(seeded, tmp_path):
     pptx = pytest.importorskip("pptx")
-    from agentsysperf.reporting.xeon_pptx import XeonPowerPointGenerator
+    XeonPowerPointGenerator = pytest.importorskip(
+        "agentsysperf_intel.reporting").XeonPowerPointGenerator
 
     out = XeonPowerPointGenerator().generate_report(
         run_id="mixed", store=seeded, output_path=tmp_path / "mixed.pptx")
@@ -167,7 +168,8 @@ def test_the_pptx_title_slide_and_task_table_count_errors_apart(seeded, tmp_path
 def test_the_pptx_renders_a_run_that_stopped_before_its_last_task(seeded, tmp_path):
     """A task the run never got to has no duration; formatting None ended the deck."""
     pptx = pytest.importorskip("pptx")
-    from agentsysperf.reporting.xeon_pptx import XeonPowerPointGenerator
+    XeonPowerPointGenerator = pytest.importorskip(
+        "agentsysperf_intel.reporting").XeonPowerPointGenerator
 
     assert {t["task_id"]: t["duration_s"] for t in seeded.query_tasks("unauthorized")}[
         "terminal-bench/b"] is None

@@ -62,7 +62,7 @@ def run_matrix(
 
     print("=" * 70)
     print("  PARALLEL AGENT DENSITY SCALING EXPERIMENT")
-    print("  Platform: Granite Rapids Xeon (96C/192T, 480MB L3, SNC3)")
+    print("  Platform: reference host (96C/192T, 480MB L3, SNC3)")
     print("=" * 70)
     print(f"\n  Configurations: {len(configs)}")
     print(f"  Densities:      {matrix.densities}")

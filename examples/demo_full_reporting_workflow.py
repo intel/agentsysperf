@@ -30,7 +30,8 @@ from pathlib import Path
 
 from agentsysperf.protocols import AnalysisResult
 from agentsysperf.home import store_dsn
-from agentsysperf.reporting import XeonPowerPointGenerator
+from agentsysperf.platform.detect import detect_platform
+from agentsysperf_intel.reporting import XeonPowerPointGenerator  # pip install -e plugins/intel
 from agentsysperf.storage import open_store
 import tempfile
 
@@ -244,8 +245,8 @@ def main() -> None:
         metadata={
             "start_time": int(time.time()),
             "end_time": int(time.time()) + 300,
-            "hardware_sku": "Intel Xeon Platinum 8592+ (EMR)",
-            "model": "claude-3-sonnet-20240229",
+            "hardware_sku": detect_platform().model_name,
+            "model": "<llm model>",
             "total_tasks": len(tasks),
             "passed_tasks": sum(1 for t in tasks if t["passed"]),
             "optimization_profile": "base",

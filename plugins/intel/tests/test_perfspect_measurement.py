@@ -21,8 +21,10 @@ from pathlib import Path
 
 import pytest
 
-from agentsysperf.measurements.perfspect import measurement as ps
-from agentsysperf.measurements.perfspect.measurement import PerfSpectMeasurement
+pytest.importorskip("agentsysperf_intel")
+
+from agentsysperf_intel.measurements.perfspect import measurement as ps
+from agentsysperf_intel.measurements.perfspect.measurement import PerfSpectMeasurement
 
 
 @pytest.fixture
@@ -615,7 +617,7 @@ def test_the_collector_does_not_read_the_callers_stdin(where, tmp_path):
         (bin_dir / name).chmod(0o755)
     collect = (
         "import sys\n"
-        "from agentsysperf.measurements.perfspect.measurement import PerfSpectMeasurement\n"
+        "from agentsysperf_intel.measurements.perfspect.measurement import PerfSpectMeasurement\n"
         "m = PerfSpectMeasurement(noroot=True, perfspect_path=sys.argv[1])\n"
         "m._available = True  # this host's perf_event_paranoid is not the question\n"
         "m._await_summary = lambda *a, **k: None  # the stand-ins write no summary\n"

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from agentsysperf.benchmarks.harbor_adapter import HarborAdapter
+from agentsysperf.benchmarks.harbor_adapter import HarborAdapter, HostExecutionRefused
 # Re-exported: the oracle verdict type is part of this module's historical
 # surface (tests and the sandbox factory import it from here).
 from agentsysperf.benchmarks.harbor_scoring import OracleVerdict
@@ -52,4 +52,4 @@ class TerminalBenchAdapter(HarborAdapter):
         return generate_sample_tasks
 
 
-__all__ = ["OracleVerdict", "TerminalBenchAdapter"]
+__all__ = ["HostExecutionRefused", "OracleVerdict", "TerminalBenchAdapter"]

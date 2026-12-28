@@ -1,5 +1,106 @@
 # Changelog
 
+## 2.0.1
+
+2.0.0 plus the review changes that 1.0.1 made to the single-host line: replay is checked,
+runs can be tied to a verified tuning profile, nothing falls back silently, and
+vendor-specific code is in plugins. Several of these make a run that used to pass fail,
+stop or be stored `invalid`. That is intended. **Read *Upgrade notes* first: a fixture
+recorded by 2.0.0 or earlier is refused until it is recorded again.**
+
+The cluster contract stays at version 1 with no key added, and the store schema and the
+chart templates are unchanged. The driver chart is 0.2.9 and the dashboard chart 0.4.2, each
+for its `appVersion` alone. 2.0.1 has been tested on one host, not on a cluster
+(`docs/COMPATIBILITY.md`).
+
+### Replay
+
+- **Every turn's command output is checked.** Record mode stores a fingerprint of what the
+  agent saw before each turn, and replay compares this host's output with it. Times, ids,
+  progress bars and shell prompts (a pod's name is in its prompt) are masked. On a
+  difference `--on-divergence abort` (the default) refuses the turn with HTTP 422 and the
+  trial ends; `flag` serves it. The run is stored `invalid` either way, with its reasons in
+  `runs.metadata`. `run`, `run-streams` and `sweep run` take the option; `GET
+  /replay/stats` on the proxy has the figures per trial.
+- **A fixture with no fingerprints is refused** unless `--allow-unverified-fixture`, and
+  such a run is stored `invalid`.
+- **`sweep run --command-wait completion`** has Terminus-2 wait for each command to finish
+  instead of sleeping for the recorded time. The fixture records the mode, and replay
+  refuses another one.
+- `agentsysperf run` exits 2 when the run is `invalid`, and 1 when a task ended in an
+  execution error. `run-streams` exits 1 for both.
+
+### Tuning profiles
+
+- **`agentsysperf run --profile NAME`** checks the profile's ISA, the host settings it
+  declares (governor, THP, NUMA balancing, hugepages, boost, SMT; read, never changed) and
+  that its engagement counters can be read, before any task. It samples the counters during
+  the run. A failure stops the run or stores it `invalid`. It is separate from
+  `--measurement-profile`.
+- A run without `--profile` is stored as `tuning_control.mode=uncontrolled`, with a
+  snapshot of the host's settings.
+- New vendor-neutral profile `tuned_host`. `base` targets the platform's default ISA; it
+  named AVX-512.
+
+### No silent fallback
+
+- **A Terminal-Bench or SWE-bench task with no sandbox is refused** (`HostExecutionRefused`)
+  instead of running the model's commands on the host. Set
+  `AGENTSYSPERF_ALLOW_HOST_EXEC=1` to allow it; `--engine host` is a request for it. A
+  setup step that cannot run is an error, not skipped.
+- **A task whose verifier gave no verdict does not pass** on the agent's own report.
+- **`tau_bench` is registered again.** It passes a task only on tau2's reward of 1.0 in
+  every trial, and raises when tau2 is not installed.
+- **`SWEBenchAdapter`** (the mini-swe-agent library class) is scored by the SWE-bench
+  harness. A missing agent or dataset raises, and sample instances are never scored. The
+  `swe_bench` benchmark is still the Harbor one.
+
+### Plugins
+
+- **Intel-only code moved to `plugins/intel`** (`agentsysperf-intel`): the `perfspect`
+  layer, the `amx_only`, `amx_onednn`, `amx_numa_hugepages`, `full_xeon` and
+  `openvino_xeon` profiles, and the `xeon_pptx` deck, under the same names. Imports move
+  from `agentsysperf.measurements.perfspect`, `agentsysperf.reporting.xeon_pptx` and
+  `agentsysperf.optimization_profiles` to `agentsysperf_intel`. The driver image installs
+  the plugin.
+- **`plugins/amd` and `plugins/arm`** are scaffolds that register nothing until a component
+  is validated on that silicon.
+- **`agentsysperf run -b NAME`** runs any installed benchmark adapter, with constructor
+  arguments as `-A KEY=VALUE`.
+- **`agentsysperf report --format F`** uses any installed generator that produces `F`;
+  `--generator NAME` chooses between several.
+- Analyzer recommendations no longer name one vendor's products as the remedy.
+
+### Platform detection
+
+- **Arm hosts are identified** by implementer and part, with SVE, SVE2 and SME. No memory
+  bandwidth peak is estimated for them. No agentic run has been validated on Arm.
+- **AMD L3 counts every instance.** It was `cpu0` times the sockets, which under-reported
+  EPYC L3 by 8 to 16 times.
+- AMD generations come from the CPUID family and model: 9B14 is Genoa (it was labelled
+  Zen 5), and Turin's peak estimate uses DDR5-6000.
+
+### Upgrade notes
+
+- **Record replay fixtures again.** To replay an old one anyway, pass
+  `--allow-unverified-fixture`: in the driver chart
+  `--set 'streams.extraArgs={--allow-unverified-fixture}'`, in the ladder scripts
+  `REPLAY_ARGS=--allow-unverified-fixture`. Those runs are stored `invalid`.
+- **On Intel hosts, `pip install -e plugins/intel`** for PerfSpect, the AMX profiles and
+  the PowerPoint report.
+- **Pass rates are not comparable with 2.0.0's** where a task had no verdict: it could pass
+  on the agent's report and now does not.
+- Rebuild both images; the contract's `AGENTSYSPERF_DRIVER_IMAGE` and
+  `AGENTSYSPERF_SOURCE_REF` follow (`docs/TOOLKIT_ONBOARDING.md` section 9).
+
+### Known issues
+
+- **The three known issues of 2.0.0 are still open**, although its entry planned them for
+  2.0.1: the task-pod runtime port off the Intel Agent Toolkit, the helm binary in the
+  dashboard image, and pillow 13.0.0 (CVE-2026-137940).
+- **The five Intel profiles cannot be verified yet**: no shipped telemetry plugin
+  advertises their counters, so `--profile` refuses them before any task runs.
+
 ## 2.0.0
 
 The 2.0.0 release. It is 2.0.0rc8 with the version changed: the package version, both
@@ -200,7 +301,7 @@ names 2.0.0rc5 there).
 ### Measurement changes
 
 Figures marked *live* come from one cell without these fixes and one with them at each
-concurrency (two each at 48) on a 288-core Xeon host, replaying a recorded Sonnet session
+concurrency (two each at 48) on a 288-core Xeon host, replaying a recorded session
 of a SWE-bench django task in Docker.
 
 - **`p95_trial_latency_s` is now measured.** It read an `agent_execution.duration_s`
@@ -2025,12 +2126,129 @@ longer core.
 
 ## 1.0.1
 
-A maintenance release of 1.0.0: bug fixes, refreshed dependency pins and
-documentation corrections. The plugin protocols and the `agentsysperf`
-commands are unchanged.
+A release of 1.0.0's single-host line: bug fixes, refreshed dependency pins,
+documentation corrections, and the changes from a partner review (replay
+validity, platform coverage, uncontrolled fallbacks, vendor-specific content,
+integration depth). Several of the review changes make previously "passing"
+results fail or become unscored; that is intended. **Read *Upgrade notes*
+before upgrading:** existing replay fixtures must be re-recorded, and the Intel
+components are now a separate plugin.
+
+### Changed — replay validity
+
+- **Replay checks every turn's observation.** Record mode stores a canonical
+  fingerprint of the command output the agent saw before each turn; replay
+  compares this host's output against it (timing figures, IDs and progress
+  bars masked). A failed or unfinished command diverges: `--on-divergence
+  abort` (default) fails the trial with a permanent `422 replay divergence`;
+  `flag` continues. Any divergence stamps the run `status=invalid` (sweep
+  cells `replay_valid=false`). Per-trial results: `GET /replay/stats`.
+- **Legacy fixtures are refused** for replay (no fingerprints, so validity
+  cannot be checked) unless `--allow-unverified-fixture`; such runs are
+  stored invalid/unverified. **Re-record existing fixtures.**
+- **Terminus-2 command waits:** `sweep run --command-wait completion` runs a
+  Terminus-2 subclass that waits for each shell command to finish instead of
+  sleeping the recorded `duration`. Fixtures record the mode and replay
+  refuses a mismatch. Scripted fixed-wait seconds are recorded per turn and
+  totalled in the replay report.
+
+### Changed — no uncontrolled fall-back
+
+- **Terminal-Bench:** a task with no sandbox is refused
+  (`HostExecutionRefused`) instead of running LLM-generated commands on the
+  host. Opt in with `allow_host_exec=True` or `AGENTSYSPERF_ALLOW_HOST_EXEC=1`.
+  A setup step that cannot execute is fatal, not skipped. A task whose oracle
+  produced no verdict is **unscored** (`extra.scored=false`) and no longer
+  passes on the agent's self-report.
+- **SWE-bench:** passes only when the SWE-bench harness resolves the patch
+  (FAIL_TO_PASS / PASS_TO_PASS run in the evaluation image); "a patch exists"
+  is no longer a pass or half credit. Missing mini-swe-agent or dataset
+  raises; sample instances need `use_sample_instances=True` and are never
+  scored. Image names follow the host architecture.
+- **tau-bench:** passes only on tau2's reward 1.0 on every trial; a clean
+  exit with reward 0 fails. Missing tau2 raises (the fallback passed any
+  reply that did not crash). Results files are unique per run, so
+  `--auto-resume` cannot re-score a previous run's simulations.
+- Runs report `unscored` tasks separately from passes and failures.
+
+### Changed — vendor-neutral core and controlled tuning
+
+- **`agentsysperf run --profile NAME`:** checks ISA and declared host state
+  (governor, THP, NUMA balancing, hugepages, boost, SMT; read-only) and that
+  engagement counters are advertised, before any task; samples engagement
+  during the run; aborts or stamps the run invalid (exit 2). Runs without
+  `--profile` are recorded as `tuning_control.mode=uncontrolled` with a host
+  state snapshot.
+- New vendor-neutral `tuned_host` peak profile; `base` now targets the
+  platform's default ISA (was AVX-512). The five AMX profiles are tagged
+  `vendor="intel"`; `profiles list` shows vendor and host-state columns.
+- Analyzer recommendations no longer advise Xeon SKUs or name AMX as the
+  generic compute remedy; cache partitioning names resctrl (Intel RDT, AMD
+  PQoS, Arm MPAM).
+- `examples/tb2_workload_selection.txt` drops "Xeon EMR advantages to
+  highlight in report"; the reference host is described as context, not a
+  selection criterion.
+
+### Fixed — platform detection
+
+- **Arm hosts are identified** from `CPU implementer` / `CPU part` (Neoverse
+  N1/N2/N3/V1/V2/V3, AmpereOne, TaiShan v110); SVE/SVE2/SME detected. Arm
+  `lscpu` cluster topology handled. No bandwidth peak is invented for Arm.
+- **AMD L3** counts every L3 instance (one per CCX) instead of `cpu0 x
+  sockets`, which under-reported EPYC L3 by 8-16x.
+- AMD microarchitecture from CPUID family/model (Milan, Genoa, Bergamo/Siena,
+  Turin, Turin dense); **9B14 is Genoa** (was labelled Zen 5); Turin peak
+  estimate uses DDR5-6000 (was DDR5-4800); no estimate where CPUID cannot
+  tell 12-channel Bergamo from 6-channel Siena.
+- The dashboard no longer claims "Works on Intel Xeon, AMD EPYC and ARM
+  Neoverse"; it shows the detected platform and which layers are portable.
+  The README states that end-to-end agentic runs are validated on x86_64
+  only.
+
+### Changed — vendor plugins
+
+- Intel-only code moved out of the core into **`plugins/intel`**
+  (`agentsysperf-intel`): the `perfspect` measurement, the five AMX /
+  oneDNN / OpenVINO / QAT profiles (`amx_only`, `amx_onednn`,
+  `amx_numa_hugepages`, `full_xeon`, `openvino_xeon`) and the Intel-branded
+  `xeon_pptx` PowerPoint deck. It registers the same entry-point names, so
+  `pip install -e plugins/intel` restores the previous behaviour on Intel
+  hosts. **Without it, the core lists no Intel components and
+  `report --format pptx` asks you to install the plugin.** Imports move from
+  `src.measurements.perfspect`, `src.reporting.xeon_pptx` and
+  `src.optimization_profiles.{AMX*,FullXeon*,OpenVINOXeon*}` to
+  `agentsysperf_intel.*`.
+- New **`plugins/amd`** and **`plugins/arm`** scaffolds (`agentsysperf-amd`,
+  `agentsysperf-arm`): installable, vendor-gated, registering no components
+  until one is validated on that vendor's silicon.
+- PerfSpect now reports itself unavailable on non-Intel hosts.
+- `agentsysperf report --format F` picks any installed report-generator
+  plugin that produces `F` (`--generator NAME` when several do).
+- Core helpers `PlatformInfo.vendor_family` and `src.platform.vendor_gate()`.
+
+### Added — integration
+
+- `agentsysperf run -b NAME` runs **any installed benchmark adapter** via the
+  `agentsysperf.benchmarks` entry points (previously only `synthetic_cpu` and
+  `terminal-bench`); constructor arguments via `-A KEY=VALUE`.
 
 ### Fixed
 
+- **Concurrent runs** (`run-streams --slots N`): the node-wide layers
+  (`l1_system`, `l3_perf`, `perfspect`) are kept out of concurrent slots. Each
+  slot used to store the whole node's activity, every slot's work, as its own
+  task's row, and the L3 analyzers published per-task verdicts from it.
+- **One PMU owner per run:** `l3_perf` and `perfspect` no longer program the
+  hardware counters at the same time. With both on, the counters multiplexed
+  (each event enabled 41-89% of the time), and the scaled IPC and miss rows
+  looked valid but moved from run to run.
+- **PMU contention warning:** the check matched the other workers' own
+  `pgrep` command lines, so every `run-streams` worker warned of contention
+  with no `perf` running. It now matches the `perf` executable, and runs only
+  when the run registered a node-wide layer.
+- **`run-streams` proxy ports:** the port check binds with `SO_REUSEADDR`, as
+  the replay proxy does, so a port the previous run left in `TIME_WAIT` is no
+  longer refused. A live listener still is.
 - **Live dashboard** (`live_dashboard.py`): no longer stops with
   `NameError: name '_TMP' is not defined` as soon as a benchmark run has
   produced results.
@@ -2063,10 +2281,15 @@ commands are unchanged.
 ### Security
 
 - Refreshed dependency pins in `requirements.txt`: aiohttp 3.14.5, certifi
-  2026.10.23, filelock 4.2.4, multidict 7.1.0, pillow 13.0.0, pyjwt 2.15.1,
-  streamlit 1.66.1, urllib3 2.8.0 and yarl 1.25.1. This clears all 68 known
-  advisories reported against the 1.0.0 pins; `pip-audit -r requirements.txt`
-  reports none.
+  2026.10.23, filelock 4.2.4, litellm 1.100.4, multidict 7.1.0, pillow 13.0.0,
+  pyjwt 2.15.1, streamlit 1.66.1, urllib3 2.8.0 and yarl 1.25.1. This clears
+  the 81 advisories known on 2026-11-04 against the 1.0.0 pins;
+  `pip-audit -r requirements.txt` reports none. CVE-2026-114612 in litellm is in
+  the LiteLLM proxy server, which AgentSysPerf does not run; litellm moves to a
+  fixed version anyway.
+- If you installed 1.0.0 from `requirements.txt`, reinstall from the 1.0.1 file
+  (`pip install -r requirements.txt`): updating the source does not update the
+  packages already in your environment.
 
 ### Documentation
 
@@ -2081,11 +2304,22 @@ commands are unchanged.
   runs them.
 - `README.md`, `docs/README.md` and the task-sized replay example: the fixtures
   description is corrected, links to missing documents are removed, commands
-  use the plain virtualenv instead of Poetry, the harbor telemetry
+  use the plain virtualenv instead of `poetry run`, the harbor telemetry
   default is documented, and the slot sweep takes `--slots-values 12,24,48,96`.
 
 ### Upgrade notes
 
+- **Re-record replay fixtures.** A fixture recorded before 1.0.1 has no
+  observation fingerprints and is refused; `--allow-unverified-fixture` replays
+  it and stores the run as invalid.
+- **On Intel hosts, install the Intel plugin** (`pip install -e plugins/intel`)
+  for PerfSpect, the AMX profiles and the PowerPoint report, and import them
+  from `agentsysperf_intel`.
+- **Terminal-Bench tasks without a sandbox are refused.** Set
+  `AGENTSYSPERF_ALLOW_HOST_EXEC=1` only where running LLM-generated commands on
+  the host is acceptable.
+- **SWE-bench and tau-bench pass rates are not comparable with 1.0.0's**, which
+  could count unscored fallback results as passes.
 - Langfuse compose: export `LANGFUSE_NEXTAUTH_SECRET` and `LANGFUSE_SALT`
   before `docker compose up` (`openssl rand -base64 32` for each), and keep
   them stable: SALT hashes the stored API keys. If you kept the old public

@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from agentsysperf.home import store_dsn
-from agentsysperf.reporting import XeonPowerPointGenerator
+from agentsysperf_intel.reporting import XeonPowerPointGenerator  # pip install -e plugins/intel
 from agentsysperf.storage import open_store
 import tempfile
 

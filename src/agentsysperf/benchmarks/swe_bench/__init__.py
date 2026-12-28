@@ -11,7 +11,7 @@
 SWE-Bench tests agent capabilities on real-world software engineering tasks:
 fixing GitHub issues in open-source repositories.
 
-Two adapters live here, and only one of them produces a score:
+Two adapters live here:
 
 :class:`~agentsysperf.benchmarks.swe_bench.harbor.SweBenchVerifiedAdapter`
     The scored path. Harbor-packaged ``swebench-verified``; the instance's own
@@ -19,11 +19,11 @@ Two adapters live here, and only one of them produces a score:
     This is what the ``swe_bench`` entry point resolves to.
 
 :class:`~agentsysperf.benchmarks.swe_bench.adapter.SWEBenchAdapter`
-    The older mini-swe-agent path. It runs no tests at all — its verdict is the
-    agent's own report that it submitted a patch — so it is UNSCORED and reports
-    ``reward=0.0`` with ``extra["unscored"]``. Kept because its per-step latency
-    instrumentation is real and the agentsysperf-emon plugin's SWE-bench driver
-    uses it.
+    The mini-swe-agent path. Each submitted patch is tested by the SWE-bench
+    harness (``swebench.harness.run_evaluation``), and a task passes only when the
+    harness reports it resolved; without the harness it is UNSCORED. It has its own
+    benchmark name and no entry point, so its rows never join the Harbor path's.
+    Kept for its per-step latency instrumentation.
 """
 
 from .adapter import SWEBenchAdapter

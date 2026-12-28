@@ -173,6 +173,15 @@ def _docker_bridge_gateway(default: str = "172.17.0.1") -> str:
     return default
 
 
+def _agent_arg(command_wait: str) -> str:
+    """Harbor ``-a`` value for the sweep's command-wait mode."""
+    if command_wait == "fixed":
+        return "terminus-2"
+    if command_wait == "completion":
+        return "agentsysperf.agent_loops.terminus2_completion:Terminus2Completion"
+    raise ValueError(f"command_wait must be fixed|completion for Terminus-2, got {command_wait!r}")
+
+
 class HarborSweep:
     """Drive a density sweep over Harbor + TB2, persisting to a ResultStore."""
 
@@ -222,10 +231,20 @@ class HarborSweep:
         # concurrency would store a concurrency Harbor never ran.
         spec.check_cells_fill()
 
+        # Fail before the proxy or EMON start, not inside the first cell.
+        _agent_arg(spec.command_wait)
+        if spec.on_divergence not in ("abort", "flag"):
+            raise ValueError(
+                f"on_divergence must be abort|flag, got {spec.on_divergence!r}")
+
         if spec.llm_mode == "replay":
             if spec.fixture is None:
                 raise ValueError("replay mode requires spec.fixture")
-            ok, issues, stats = validate_fixture(spec.fixture)
+            ok, issues, stats = validate_fixture(
+                spec.fixture,
+                require_observations=not spec.allow_unverified_fixture,
+                command_wait=spec.command_wait,
+            )
             if not ok:
                 raise ValueError(f"fixture failed validation: {issues}")
             logger.info("Fixture OK: %d trials / %d entries", stats.n_trials, stats.n_entries)
@@ -369,8 +388,12 @@ class HarborSweep:
         # forwards to the live upstream with the upstream key, so any other bind
         # would be a relay on that key. The corp-proxy hijack of this local call
         # is handled in _harbor_run via NO_PROXY=* (httpx honors the wildcard).
+        replay_report = None
         with ReplayProxy(
             mode=spec.llm_mode, fixture=spec.fixture, port=spec.proxy_port,
+            on_divergence=spec.on_divergence,
+            allow_unverified_fixture=spec.allow_unverified_fixture,
+            command_wait=spec.command_wait,
             host="127.0.0.1", advertise_host="127.0.0.1",
             log_path=cell_dir / "replay_proxy.log",
         ) as proxy, ctx:
@@ -379,6 +402,8 @@ class HarborSweep:
                 t0 = time.time()
                 harbor_rc = self._harbor_run(jobs_dir, concurrency, proxy.env)
                 elapsed = time.time() - t0
+            if spec.llm_mode == "replay":
+                replay_report = proxy.fetch_report()
 
         # Stop EMON collection and pull the post-processed metrics-CSV path from
         # the plugin's own record (the plugin owns collection + post-processing).
@@ -500,7 +525,19 @@ class HarborSweep:
             "mem_avail_mb_min": tele.get("mem_avail_mb_min"),
             "iowait_pct_avg": tele.get("iowait_pct_avg"),
             "emon_csv": str(emon_csv_path) if emon_csv_path else None,
+            "command_wait": spec.command_wait,
         }
+        if spec.llm_mode == "replay":
+            # A cell whose trials diverged from the recording measured a
+            # different workload; keep the numbers but never present them as
+            # comparable.
+            from agentsysperf.run_driver import _replay_invalid_reasons
+            reasons = _replay_invalid_reasons(replay_report)
+            point["replay_valid"] = not reasons
+            point["replay_invalid_reasons"] = reasons or None
+            point["scripted_wait_s_total"] = (replay_report or {}).get("scripted_wait_s_total")
+            if reasons:
+                logger.error("cell d%g_r%d is INVALID: %s", density, replicate, "; ".join(reasons))
         # Per-task rows carry their own latency for the per-task sweep curve.
         task_curve_rows = [
             {"task": t["task"], "p95_trial_latency_s": t.get("duration_s"),
@@ -529,7 +566,7 @@ class HarborSweep:
         # a time per task image (run() built each once first, so the cache is warm).
         force_build = "--force-build " if spec.force_build else ""
         cmd = (
-            f"harbor run {dataset_arg} -a terminus-2 "
+            f"harbor run {dataset_arg} -a {_agent_arg(spec.command_wait)} "
             f'-m "openai/agentsysperf-proxy" {force_build}'
             f"-n {concurrency} -k {spec.attempts_for(concurrency)} {include} "
             f"-o {shlex.quote(str(jobs_dir))} "

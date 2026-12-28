@@ -152,7 +152,7 @@ host identity is its hostname, which in a pod is the pod name, so re-running one
    containerd, hence `sudo`; without it nerdctl looks for a rootless containerd and fails:
    ```bash
    sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
-     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.0 .
+     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.1 .
    ```
    The tag is the release's, which `image.tag` defaults to (the chart's `appVersion`); a
    build of other source wants a tag of its own and `--set image.tag=<it>`, so an image

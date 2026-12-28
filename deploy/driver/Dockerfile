@@ -11,7 +11,7 @@
 # Build context is the REPO ROOT, not this directory, and the build runs as root: k8s.io,
 # the containerd namespace the kubelet reads, belongs to the rootful containerd.
 #   sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
-#     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.0 .
+#     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.1 .
 # The tag is the chart's appVersion, which its image.tag defaults to; the source ref is
 # the image's revision label and goes into every run's provenance (see the ARG below).
 #
@@ -95,6 +95,7 @@ WORKDIR /src
 # the same so the context stays small.
 COPY pyproject.toml README.md ./
 COPY src/agentsysperf/ ./src/agentsysperf/
+COPY plugins/intel/ ./plugins/intel/
 
 # --no-deps because requirements-driver.txt is the curated set; a plain install would
 # re-resolve pyproject and add back the core packages that list leaves out on purpose
@@ -102,7 +103,9 @@ COPY src/agentsysperf/ ./src/agentsysperf/
 # console script and the dist-info that makes the 8 measurement / 9 analyzer entry
 # points discoverable — entry-point discovery is the reason this must be a real
 # install and not a PYTHONPATH.
-RUN pip install --no-cache-dir --no-deps .
+# plugins/intel registers the PerfSpect layer, which `intel-deep` selects. Its PowerPoint
+# report stays unusable here: the image leaves out matplotlib and python-pptx.
+RUN pip install --no-cache-dir --no-deps . ./plugins/intel
 
 # synthetic_cpu's workloads are a RUNTIME asset, not baseline data. `harness/` is two
 # different things under one name: `harness/results/` is other people's measurement
@@ -149,6 +152,7 @@ import agentsysperf.agent_loops.litellm_terminal_loop; \
 m = sorted(e.name for e in entry_points().select(group='agentsysperf.measurements')); \
 a = sorted(e.name for e in entry_points().select(group='agentsysperf.analyzers')); \
 assert len(m) >= 6, f'measurement entry points missing: {m}'; \
+assert 'perfspect' in m, f'plugins/intel missing: {m}'; \
 assert len(a) >= 9, f'analyzer entry points missing: {a}'; \
 from agentsysperf.benchmarks.synthetic_cpu.adapter import _SYNTHETIC_SCRIPT as p; \
 assert p.exists(), f'synthetic workloads missing at {p} — see the harness/scripts COPY'; \

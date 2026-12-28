@@ -36,7 +36,7 @@ from a checkout (`pip install -e .`), and prints its usage with `--help`.
 | Script | Purpose |
 |--------|---------|
 | `demo_sqlite_store.py` | Demonstrate the store API |
-| `demo_pptx_report.py` | Generate a PowerPoint report |
+| `demo_pptx_report.py` | Generate a PowerPoint report (needs `plugins/intel`) |
 | `demo_full_reporting_workflow.py` | Full end-to-end: run → analyze → report |
 | `generate_report.py` | Report generation from an existing run |
 | `generate_full_report.py` | Comprehensive report with all sections |

@@ -43,6 +43,8 @@ def main():
     sample_tasks = generate_sample_tasks(n=3)
     adapter = TerminalBenchAdapter(
         dataset_loader=lambda: sample_tasks,
+        # Sample tasks have no sandbox: they run on this host, by explicit choice.
+        allow_host_exec=True,
     )
     print(f"   Loaded {len(sample_tasks)} synthetic tasks\n")
 

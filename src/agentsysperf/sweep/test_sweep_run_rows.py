@@ -87,3 +87,15 @@ def test_two_sweeps_in_the_same_second_get_different_default_ids(tmp_path, store
     _, second = _dry_sweep(tmp_path / "b", store)
     assert first != second
     assert first.startswith("sweep_1792868842_") and second.startswith("sweep_1792868842_")
+
+
+@pytest.mark.parametrize("field,value", [("command_wait", "complete"),
+                                         ("command_wait", "agent"),
+                                         ("on_divergence", "ignore")])
+def test_bad_replay_options_fail_before_any_cell_starts(tmp_path, store, field, value):
+    """A typo must fail at the top of run(), not after the proxy/EMON start."""
+    spec = SweepSpec(output_dir=tmp_path, densities=[1.0], tasks=["t"],
+                     llm_mode="off", **{field: value})
+    with pytest.raises(ValueError):
+        HarborSweep(spec, store=store).run(dry_run=True)
+    assert not list(tmp_path.glob("**/cell*"))

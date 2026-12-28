@@ -93,7 +93,8 @@ def test_two_concurrent_task_runs_log_to_distinct_intact_files(fixture, tmp_path
 
     monkeypatch.setattr(orchestrator, "run_benchmark", run)
     out = tmp_path / "out"
-    base = RunConfig(run_id="point", output_dir=out, replay_mode="replay", fixture=fixture)
+    base = RunConfig(run_id="point", output_dir=out, replay_mode="replay", fixture=fixture,
+                     allow_unverified_fixture=True)
     results: queue.Queue = queue.Queue()
     raised: list = []
 

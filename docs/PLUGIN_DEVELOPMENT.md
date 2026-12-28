@@ -577,8 +577,10 @@ my_profile = "my_pkg.my_profile:MyProfile"
 memory node-local) must be verified by `verify_engaged()` reading actual counters. If a
 counter is not advertised by telemetry, raise an error (abort-don't-degrade).
 
-`agentsysperf run` does not apply or verify profiles yet; `examples/run_profile_verify.py`
-exercises `verify_engaged()` against the installed telemetry.
+`agentsysperf run --profile my_profile` applies and verifies it: a precondition that fails
+stops the run before any task, and a profile that does not engage stores the run as
+`invalid`. An optional `host_state_failures(state)` method returns the host settings that do not match.
+A profile for one vendor's silicon belongs in a package like `plugins/intel`.
 
 ---
 

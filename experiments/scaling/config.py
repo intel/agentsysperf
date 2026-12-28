@@ -18,7 +18,7 @@ from typing import Dict, List, Set
 
 # ─── Topology ─────────────────────────────────────────────────────────────────
 #
-# Defaults describe Granite Rapids SNC3 (96 physical cores, 3 nodes x 32).
+# Defaults describe the reference host: 96 physical cores, SNC3 (3 nodes x 32).
 # They are the reference topology behind the published density data, so they
 # stay as-is. To run on a differently-shaped host, discover the topology from
 # sysfs instead of editing these:
@@ -26,7 +26,7 @@ from typing import Dict, List, Set
 #     AGENTSYSPERF_TOPOLOGY=auto         # read /sys NUMA layout
 #     AGENTSYSPERF_ORCH_CORES=4          # reserve N cores for orchestrator+EMON
 #
-# Verified on Clearwater Forest (288 cores, no HT, 3 nodes x 96).
+# Verified on a 288-core host (no SMT, 3 nodes x 96).
 
 
 def _discover_numa_nodes() -> Dict[int, List[int]]:
@@ -85,7 +85,7 @@ if os.environ.get("AGENTSYSPERF_TOPOLOGY", "").lower() == "auto":
             f"AGENTSYSPERF_ORCH_CORES={_N_ORCH} leaves no cores for agents "
             f"(host has {len(_ALL_CORES)})"
         )
-    # Reserve the highest-numbered cores, mirroring the GNR default (92-95).
+    # Reserve the highest-numbered cores, mirroring the reference-host default (92-95).
     ORCHESTRATOR_CORES = set(_ALL_CORES[-_N_ORCH:]) if _N_ORCH > 0 else set()
     AGENT_POOL_CORES = set(_ALL_CORES) - ORCHESTRATOR_CORES
     # No fixed HT-sibling offset is safe on a discovered host. Defined so the

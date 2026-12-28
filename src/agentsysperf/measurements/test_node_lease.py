@@ -280,11 +280,9 @@ def test_the_real_probes_declare_their_scope():
     from agentsysperf.measurements.l3_perf import L3PerfMeasurement
     from agentsysperf.measurements.net import NetTelemetryMeasurement
     from agentsysperf.measurements.cgroup_cpu import CgroupCpuMeasurement
-    from agentsysperf.measurements.perfspect.measurement import PerfSpectMeasurement
 
     assert L3PerfMeasurement.node_scoped is True
     assert L1SystemMeasurement.node_scoped is True
-    assert PerfSpectMeasurement.node_scoped is True
     # Task-scoped: these read this process or this container, so every concurrent
     # worker may and must run them.
     assert L1SubSpanMeasurement.node_scoped is False

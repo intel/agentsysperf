@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS sweeps (
     sweep_id TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL,
     hardware_sku TEXT,
-    vcpu_basis INTEGER,              -- denominator for density (physical cores on EMR)
+    vcpu_basis INTEGER,              -- denominator for density (physical cores on the CPU host)
     vcpu_basis_kind TEXT,           -- 'physical_cores' | 'logical_cpus'
     numa_policy TEXT,               -- 'unpinned' | 'socket_pinned' | 'interleaved'
     model TEXT,

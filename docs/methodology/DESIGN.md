@@ -38,7 +38,7 @@ The agentic AI stack has at least 6 components beyond the model server:
 3. **Scheduler** (K8s, node-local) — work distribution
 4. **Classifier** (rule-based, SLM-based) — working-set-size analysis
 5. **Tools / RAG** (vector DB, external APIs) — augment the model
-6. **Hardware** (Xeon AP/SP, GPU, Arm) — substrate
+6. **Hardware** (x86 and Arm CPUs, GPU) — substrate
 
 A "fast model" doesn't make a fast agent. A 50ms TTFT means nothing if the agent spends 800ms in the gateway and 1.2s on a slow RAG lookup. **The bottleneck is almost never the model.**
 
@@ -225,12 +225,12 @@ The full contract set is **twelve** plugins (see `plugin_contracts.py` for the a
 | 6 | `InferenceBackendPlugin` | token generation | vLLM, TGI, Triton, Ollama |
 | 7 | `ToolsRagPlugin` | retrieval / external tools | Qdrant, Weaviate, Chroma |
 | 8 | `MemoryStorePlugin` | session / KV / semantic cache | Redis, in-memory, SQLite |
-| 9 | `OptimizationProfilePlugin` | base vs Xeon build/runtime/OS axes — *swept and engagement-verified, never assumed* | `optimization_profiles.py` (base, amx_only, amx_onednn, amx_numa_hugepages, openvino_xeon, full_xeon) |
+| 9 | `OptimizationProfilePlugin` | base vs vendor-tuned build/runtime/OS axes — *swept and engagement-verified, never assumed* | `optimization_profiles.py` (base, amx_only, amx_onednn, amx_numa_hugepages, openvino_xeon, full_xeon) |
 | 10 | `HardwareTelemetryPlugin` | perf counters **and** optimization-engagement verification | pcm, perf, dcgmi, Prometheus |
 | 11 | `QualityJudgePlugin` | task success scoring | LLM-judge, regex, deterministic, human |
 | 12 | `WorkloadPlugin` | generates / supplies tasks | terminal_bench, synthetic, trace-replay, YAML |
 
-Contracts 4 and 9 are the **swept variables** that make WSS routing and Xeon optimization measured hypotheses rather than built-in assumptions (see §8 and §9). Contract 10 doubles as the verifier for contract 9 and the source for the hardware fingerprint catalog (see §6).
+Contracts 4 and 9 are the **swept variables** that make WSS routing and CPU tuning measured hypotheses rather than built-in assumptions (see §8 and §9). Contract 10 doubles as the verifier for contract 9 and the source for the hardware fingerprint catalog (see §6).
 
 ---
 
@@ -376,7 +376,7 @@ Four families. Each metric has `avg / min / max / p50 / p90 / p99 / std` (same a
 | `cold_route_rate` | Routing decisions that hit a cold backend (no KV cache, no warm session) |
 | `fallback_rate` | Times the gateway fell back to a non-preferred pool |
 
-### 6.5 Hardware Fingerprint (Xeon perf characterization)
+### 6.5 Hardware Fingerprint (CPU perf characterization)
 
 Beyond the aggregate metrics above, AgentSysPerf can attach a **per-stage hardware fingerprint** sourced through `HardwareTelemetryPlugin` (contract 10) — TMA top-down breakdown, IPC, dominant cache tier, per-socket memory bandwidth, AMX-active ratio, package power. This is what lets a stage be labelled "memory-bound, AMX-accelerated" vs "core-efficient, L2-resident", and is how the WSS routing rule table is *verified* per stage rather than assumed.
 
@@ -497,7 +497,7 @@ Everything above is config, not code change. `routing_strategy` is selectable pe
 
 ## 9. Optimization Profiles — Measured, Not Assumed (and the Strawman-Baseline Trap)
 
-"Base vs Xeon-optimized" gets the same treatment as WSS routing: it is a **swept variable with engagement verification**, not a feature toggle. This section exists because base-vs-optimized is the single most cherry-picked number in CPU vendor benchmarking, and the framework has to structurally resist that.
+"Base vs vendor-tuned" gets the same treatment as WSS routing: it is a **swept variable with engagement verification**, not a feature toggle. This section exists because base-vs-optimized is the single most cherry-picked number in CPU vendor benchmarking, and the framework has to structurally resist that.
 
 ### The contract
 
@@ -507,7 +507,7 @@ Everything above is config, not code change. `routing_strategy` is selectable pe
 
 Each axis is independently togglable so a gain can be **attributed**, not hidden in one opaque "optimized" bundle:
 
-| Layer | Axis | base | Xeon-optimized | Engagement counter |
+| Layer | Axis | base | vendor-tuned | Engagement counter |
 |---|---|---|---|---|
 | Backend | ISA | AVX-512 | AMX-TDPBSSD | `amx_active_cycle_ratio` |
 | Backend | math library | reference | oneDNN / oneMKL | `onednn_kernel_dispatch_ratio` |
@@ -518,13 +518,13 @@ Each axis is independently togglable so a gain can be **attributed**, not hidden
 | Scheduler | core isolation | shared | isolcpus+affinity | scheduling-jitter |
 | Accelerator | offload | none | QAT / DSA / IAA | `accel_queue_depth_*` |
 
-Reference profiles ship as `base`, `amx_only`, `amx_onednn`, `amx_numa_hugepages`, `openvino_xeon`, `full_xeon` (`optimization_profiles.py`). The controlled experiment is `base_vs_xeon_study.yaml`.
+Reference profiles ship as `base`, `amx_only`, `amx_onednn`, `amx_numa_hugepages`, `openvino_xeon`, `full_xeon`, plus the vendor-neutral `tuned_host` (`base` and `tuned_host` in the core, the rest in `plugins/intel`). The controlled experiment is `base_vs_xeon_study.yaml`.
 
 ### The two integrity rules (this is the point of the section)
 
 1. **The baseline is not a strawman.** `base` is a stock `pip install` reality — AVX-512, no oneDNN, FP32, unpinned — *not* an artificially crippled single-thread FP32 reference. `is_baseline=True` only for that arm, and a `baseline_purity_check` **invalidates the entire study** if the `base` arm shows any AMX activity (a secretly-optimized base would deflate the baseline and inflate every speedup). Every arm's full axis settings are published with results.
 
-2. **A claimed optimization that didn't engage invalidates the arm.** "Built with AMX" is not evidence AMX ran — kernels silently fall back to AVX-512 on dtype/shape mismatch. After warmup, `verify_engaged()` reads real hardware counters via `HardwareTelemetryPlugin.read_engagement_counters()` and the arm **aborts** if a claimed optimization shows ~zero activity. A non-engaged arm is never reported as a valid "Xeon-optimized" data point. This is the same "verify, don't trust the label" discipline used for routing `required_signals`.
+2. **A claimed optimization that didn't engage invalidates the arm.** "Built with AMX" is not evidence AMX ran — kernels silently fall back to AVX-512 on dtype/shape mismatch. After warmup, `verify_engaged()` reads real hardware counters via `HardwareTelemetryPlugin.read_engagement_counters()` and the arm **aborts** if a claimed optimization shows ~zero activity. A non-engaged arm is never reported as a valid "vendor-tuned" data point. This is the same "verify, don't trust the label" discipline used for routing `required_signals`.
 
 ### The quality guard
 
@@ -578,7 +578,7 @@ agentsysperf profile \
   --gateway envoy:http://gateway:8080 \
   --inference-backend vllm:http://vllm:8000 \
   --tools-rag qdrant:http://qdrant:6333 \
-  --quality-judge llm:claude-sonnet \
+  --quality-judge llm:<judge model> \
   --output-format dashboard
 ```
 
@@ -711,7 +711,7 @@ AgentSysPerf is the proposal to fix that.
 1. **Validate motivation** with the user / community
 2. **Build Phase 1 MVP** (4-person team, 8-12 weeks)
 3. **Run on the worked example** from our earlier work as the first benchmark
-4. **Publish reference results** for the Xeon-AP+SP configurations
+4. **Publish reference results** for each measured CPU configuration
 5. **Open governance discussion** — should this live under a foundation or stay standalone?
 
 ---

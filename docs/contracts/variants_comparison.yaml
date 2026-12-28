@@ -82,7 +82,7 @@ comparison:
         config:
           rules_file: configs/wss_rules.yaml
 
-      # Hardware: Xeon-AP + Xeon-SP pool
+      # Hardware: high-core-count + mainstream CPU pool
       hardware_label: xeon_ap_sp_mixed
 
     # ------------------------------------------------------------------------
@@ -90,7 +90,7 @@ comparison:
     # ------------------------------------------------------------------------
     - name: node_local_design
       description: |
-        Each Xeon node runs a local scheduler with dedicated routing cores.
+        Each CPU node runs a local scheduler with dedicated routing cores.
         SLM-based WSS classification on-node. Gossip for cluster load info.
 
       gateway:
@@ -122,7 +122,7 @@ comparison:
     # ------------------------------------------------------------------------
     - name: ap_only_no_routing
       description: |
-        Single Xeon-AP pool. No gateway, no scheduler, no classifier.
+        Single high-core-count CPU pool. No gateway, no scheduler, no classifier.
         All work goes to AP regardless of WSS class.
 
       gateway:

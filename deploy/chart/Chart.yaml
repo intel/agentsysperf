@@ -12,9 +12,9 @@ description: The containerized AgentSysPerf driver as a Kubernetes Job, with the
 type: application
 
 # Chart version is the chart's own, and moves when the templates change.
-version: 0.2.8
+version: 0.2.9
 # The agentsysperf package this chart was written against (pyproject `version`).
-appVersion: "2.0.0"
+appVersion: "2.0.1"
 
 keywords:
   - benchmark

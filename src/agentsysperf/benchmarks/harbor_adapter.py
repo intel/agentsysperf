@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -95,12 +96,17 @@ def _invoke_accepts(invoker: Any, name: str) -> bool:
     return _invoke_accepts_for(type(invoker), name)
 
 
+class HostExecutionRefused(RuntimeError):
+    """A task has no sandbox and host execution was not explicitly allowed."""
+
+
 class HarborAdapter:
     """Drives Harbor-format tasks through any :class:`AgentInvoker`.
 
     Per-task environments are provisioned via the Harbor-managed Docker
-    environment when the task carries a Harbor handle, and via
-    :class:`StandaloneEnvironment` otherwise (development / smoke runs).
+    environment when the task carries a Harbor handle. A task with no handle and
+    no ``environment_factory`` has no sandbox, and is refused unless host
+    execution was asked for (``allow_host_exec``).
 
     Parameters
     ----------
@@ -120,6 +126,14 @@ class HarborAdapter:
         Whether to score through ``harbor.verifier.Verifier`` on environments
         that support the delegation seam (see :meth:`_verify`). False forces the
         hand-rolled path, which is how the two are A/B'd on the same task.
+    allow_host_exec:
+        Permit tasks with no sandbox to run on THIS host via
+        :class:`StandaloneEnvironment`. Off by default: the agent's commands are
+        model-generated, so running them on the host is a lab-safety risk and
+        measures a different system than the containerised benchmark. Without it
+        such a task raises :class:`HostExecutionRefused`. ``None`` reads
+        ``AGENTSYSPERF_ALLOW_HOST_EXEC`` (``1`` = allow). ``--engine host`` is a
+        request for host execution and passes its own factory.
     """
 
     name = "harbor"
@@ -128,6 +142,7 @@ class HarborAdapter:
     #: Class-level so the default holds for instances built without ``__init__``
     #: (tests stub the environment/oracle touchpoints on a bare ``__new__``).
     _delegate_verifier = True
+    _allow_host_exec = False
     #: Guards every instance's live-task registry (see :meth:`_live_tasks`); only
     #: ever held for a dict operation.
     _live_lock = threading.Lock()
@@ -140,7 +155,11 @@ class HarborAdapter:
         resource_budget: Optional[ResourceBudget] = None,
         force_build: bool = True,
         delegate_verifier: bool = True,
+        allow_host_exec: Optional[bool] = None,
     ) -> None:
+        if allow_host_exec is None:
+            allow_host_exec = os.environ.get("AGENTSYSPERF_ALLOW_HOST_EXEC", "") == "1"
+        self._allow_host_exec = bool(allow_host_exec)
         self._dataset_loader = dataset_loader
         self._environment_factory = environment_factory
         self._resource_budget = resource_budget
@@ -543,7 +562,8 @@ class HarborAdapter:
         """Build the environment handle the agent will operate in.
 
         If the task carries a Harbor handle, provisions a Harbor Docker
-        container. Otherwise falls back to StandaloneEnvironment.
+        container. A task with no sandbox runs on the host only when that was
+        explicitly allowed; otherwise this raises :class:`HostExecutionRefused`.
         """
         if self._environment_factory is not None:
             # Offer the run id, but never require it: a third-party factory is a
@@ -572,11 +592,24 @@ class HarborAdapter:
             self._pin_environment(env, task)
             return env
 
-        # Default: standalone subprocess env for sample/smoke runs.
+        # No sandbox for this task. Never fall through to host execution
+        # silently: the agent's shell commands are model-generated.
+        if not self._allow_host_exec:
+            raise HostExecutionRefused(
+                f"Task {task.id!r} has no sandbox (no Harbor handle and no "
+                f"environment_factory). Refusing to run model-generated commands "
+                f"on this host. Load tasks through Harbor, pass an "
+                f"environment_factory, or opt in explicitly with "
+                f"allow_host_exec=True / AGENTSYSPERF_ALLOW_HOST_EXEC=1 for "
+                f"development smoke runs."
+            )
+        logger.warning("%s: %s runs on the HOST (allow_host_exec opt-in); results are "
+                       "not comparable to sandboxed runs", type(self).__name__, task.id)
         from agentsysperf.benchmarks.environments.base import (
             StandaloneEnvironment,
         )
         env = StandaloneEnvironment()
+        env.execution_target = "host"
         self._pin_environment(env, task)
         return env
 
@@ -605,11 +638,12 @@ class HarborAdapter:
         for cmd in setup:
             res = self._exec_in_env(env, cmd, timeout_sec=30.0)
             if res is None:
-                logger.warning(
-                    "%s: setup skipped for %s (no exec on env)",
-                    type(self).__name__, task.id,
+                # Skipping setup would run the agent against an unseeded
+                # environment and score it as if the task were intact.
+                raise RuntimeError(
+                    f"Setup for {task.id} cannot run: environment "
+                    f"{type(env).__name__} exposes no exec"
                 )
-                return
             if res.return_code != 0:
                 raise RuntimeError(
                     f"Setup failed for {task.id}: '{cmd}' exited {res.return_code}\n"
@@ -892,8 +926,9 @@ class HarborAdapter:
 
         If the oracle produced a reward, it is authoritative: ``passed`` is
         ``reward == 1.0``, so partial credit is recorded as a real number but
-        does not count as a pass. Otherwise fall back to the agent's
-        self-reported passed/reward, which is what UNSCORED means.
+        does not count as a pass. Without a verdict the task is UNSCORED: it does
+        not pass, whatever the agent says about itself (``extra["scored"]`` is
+        False, and the claim is kept in ``agent_self_reported_passed``).
         """
         def _get(name: str, default: Any = None) -> Any:
             if hasattr(raw_result, name):
@@ -906,8 +941,8 @@ class HarborAdapter:
             reward = verdict.reward
             passed = reward == 1.0
         else:
-            passed = bool(_get("passed", False))
-            reward = float(_get("reward", 1.0 if passed else 0.0))
+            passed = False
+            reward = 0.0
 
         error = _get("error")
         traj = _get("trajectory_path")
@@ -923,6 +958,7 @@ class HarborAdapter:
                 "measured_s": measured_s,
                 "raw_result_type": type(raw_result).__name__,
                 "oracle_run": verdict.reward is not None,
+                "scored": verdict.reward is not None,
                 "oracle_reward": verdict.reward,
                 "oracle_reward_source": verdict.source,
                 "agent_self_reported_passed": bool(_get("passed", False)),
@@ -957,4 +993,4 @@ class HarborAdapter:
         )
 
 
-__all__ = ["HarborAdapter"]
+__all__ = ["HarborAdapter", "HostExecutionRefused"]

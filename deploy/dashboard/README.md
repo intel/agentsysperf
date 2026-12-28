@@ -14,7 +14,7 @@ experiment presets as Jobs through the driver chart.
 
 ```bash
 sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
-  -f deploy/dashboard/Dockerfile -t agentsysperf-dashboard:2.0.0 .
+  -f deploy/dashboard/Dockerfile -t agentsysperf-dashboard:2.0.1 .
 kubectl create namespace agent-sysperf
 htpasswd -nb demo '<password>' > /tmp/auth     # or: printf 'demo:%s\n' "$(openssl passwd -apr1 '<password>')"
 kubectl -n agent-sysperf create secret generic asp-demo-auth --from-file=auth=/tmp/auth && rm /tmp/auth

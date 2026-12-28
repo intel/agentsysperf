@@ -13,7 +13,7 @@ Top-level package. The runtime exposes four extension points:
 - ``BenchmarkAdapter`` — a workload (Terminal-Bench, SWE-Bench, synthetic CPU).
 - ``Measurement`` — a probe (L1 sub-spans, L3 perf-stat, L5 PCM, VTune, ...).
 - ``OptimizationProfilePlugin`` — a configuration + engagement verifier
-  (base, AMX-only, full-Xeon, OpenVINO, ...).
+  (core: base, tuned_host; vendor plugins add their own arms).
 - ``HardwareTelemetryPlugin`` — counter source that doubles as the
   optimization-engagement verifier.
 

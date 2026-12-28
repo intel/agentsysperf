@@ -616,6 +616,14 @@ sees:
 | A preset's store | `postgresql.*` is refused with `toolkit.enabled`, where the toolkit's Secret always won over it; a separate store is `--set toolkit.storeSecret=<Secret>` (§4) |
 | Dashboard names | `fullnameOverride` defaults to `""`, so the dashboard's objects are `<release>-agentsysperf-dashboard`, and its ClusterRole, ClusterRoleBinding and launch Role are `<namespace>-<release>-dashboard-…`, so a second dashboard can be installed. A release installed without `fullnameOverride` (§2's command) is renamed on upgrade; pass `--set fullnameOverride=agent-sysperf-dashboard` to keep its names. The toolkit's own deploy passes the value |
 
+### To 2.0.1
+
+The contract, the presets and the store schema are unchanged. Rebuild both images from the
+new source and update the contract, as above. A fixture recorded by 2.0.0 or earlier is
+refused: record it again, or add `--set 'streams.extraArgs={--allow-unverified-fixture}'`,
+which stores the task runs as `invalid`. The driver image has `plugins/intel` installed, so
+`intel-deep` still selects PerfSpect.
+
 ### On the Intel Agent Toolkit
 
 - **pgvector:** `pgvector_parameters` and `pgvector_resources` in `config.agent-toolkit.yaml` apply

@@ -11,7 +11,7 @@
 # Build context is the REPO ROOT, not this directory, and the build runs as root: k8s.io,
 # the containerd namespace the kubelet reads, belongs to the rootful containerd.
 #   sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
-#     -f deploy/dashboard/Dockerfile -t agentsysperf-dashboard:2.0.0 .
+#     -f deploy/dashboard/Dockerfile -t agentsysperf-dashboard:2.0.1 .
 # The tag is the dashboard chart's appVersion, which its image.tag defaults to.
 #
 # WHAT THIS IMAGE IS FOR: serving `streamlit run multinode_demo.py` — the read-side

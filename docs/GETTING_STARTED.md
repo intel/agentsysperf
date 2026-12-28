@@ -214,7 +214,7 @@ l1_system:         the whole node's CPU, run queue, memory, iowait during the sp
 cgroup_cpu, net:   the task container's own CPU seconds / throttling, and its interfaces
 l3 (l3_perf):      per-span IPC, cache and branch miss rates — needs perf access
 l3 (l3_cgroup):    the task pod's own counters, read on its node (cluster profile)
-perfspect, power:  Intel TMA (needs PerfSpect) and host package power (needs turbostat)
+perfspect, power:  Intel TMA (needs plugins/intel and PerfSpect) and host package power (needs turbostat)
 vllm_serving:      a vLLM server's /metrics deltas per span (needs AGENTSYSPERF_VLLM_METRICS)
 ```
 
@@ -317,7 +317,11 @@ agentsysperf run -b terminal-bench --tasks task-a,task-b --replay /tmp/fixture.j
 `--replay` requires `--tasks`, naming the same tasks (and the same agent) the fixture was
 recorded with. `-n`/`--full` pick tasks from the dataset, so they cannot select a replay;
 use them only to record. A task the fixture does not hold fails its trial at once
-(`fixture miss` in the log) rather than retrying. Replay serves each reply immediately;
+(`fixture miss` in the log) rather than retrying. Each turn's command output is compared
+with the recording: a difference aborts the task and the run is stored `invalid` (exit 2);
+`--on-divergence flag` continues instead. A fixture recorded before 2.0.1 has nothing to
+compare with and is refused unless `--allow-unverified-fixture`; record it again
+(`docs/benchmark/methodology.md`, *Replay validity*). Replay serves each reply immediately;
 `AGENTSYSPERF_REPLAY_INJECT_LATENCY=true` re-imposes the recorded model latency.
 
 ### 4d. Task-sized streams
@@ -338,7 +342,7 @@ agentsysperf run-streams --rungs 1,4,8 --replay /tmp/fixture.jsonl   # a ladder
 
 ```bash
 agentsysperf report <run_id> --format md
-agentsysperf report <run_id> --format pptx
+agentsysperf report <run_id> --format pptx    # needs: pip install -e plugins/intel
 ```
 
 Includes measurements, analyzer verdicts, and recommendations.
@@ -497,11 +501,12 @@ one of those for the run, export it for the dashboard too.
 
 ### `run_profile_verify.py`: "not advertised by any installed HardwareTelemetryPlugin"
 
-**Cause:** expected today. `examples/run_profile_verify.py` checks the five Xeon profiles,
-which declare derived metric names (`amx_active_cycle_ratio`, `hugepage_fault_ratio`, ...)
-that no shipped telemetry plugin advertises, so engagement verification fails rather than
-credit an unmeasured claim. `agentsysperf run` neither applies nor verifies profiles, so
-benchmark runs are not affected. See *Known limitations* in `README.md`.
+**Cause:** expected today. `examples/run_profile_verify.py` checks the five Intel-plugin
+profiles (`pip install -e plugins/intel`), which declare derived metric names
+(`amx_active_cycle_ratio`, `hugepage_fault_ratio`, ...) that no shipped telemetry plugin
+advertises, so engagement verification fails rather than credit an unmeasured claim. For
+the same reason `agentsysperf run --profile` refuses these five before any task runs.
+Runs without `--profile` are not affected. See *Known limitations* in `README.md`.
 
 ### The `act` phase is about 2 s slower per LLM call than it should be
 

@@ -42,45 +42,36 @@ def without_plotting(monkeypatch):
 def test_the_reporting_package_imports_without_matplotlib(without_plotting):
     reporting = importlib.import_module("agentsysperf.reporting")
     assert reporting.MarkdownReportGenerator().__class__.__name__ == "MarkdownReportGenerator"
-    assert "agentsysperf.reporting.xeon_pptx" not in sys.modules, "pptx loaded eagerly"
 
 
-def test_the_pptx_generator_is_the_one_that_needs_the_plotting_stack(without_plotting):
-    reporting = importlib.import_module("agentsysperf.reporting")
-    with pytest.raises(ImportError):
-        reporting.XeonPowerPointGenerator  # noqa: B018 — the attribute access is the import
-    with pytest.raises(AttributeError):
-        reporting.NoSuchGenerator  # noqa: B018
+def test_core_registers_no_pptx_generator():
+    """The Intel-branded deck is the Intel plugin's; core's own metadata names only
+    markdown, so `import agentsysperf.reporting` can never need the plotting stack."""
+    from importlib.metadata import distribution
+
+    names = {e.name for e in distribution("agentsysperf").entry_points
+             if e.group == "agentsysperf.report_generators"}
+    assert names == {"markdown"}
 
 
-def test_the_pptx_entry_point_still_resolves_through_the_lazy_hook():
-    from importlib.metadata import entry_points
-
-    (ep,) = [e for e in entry_points(group="agentsysperf.report_generators") if e.name == "xeon_pptx"]
-    assert ep.value == "agentsysperf.reporting:XeonPowerPointGenerator"
-    pytest.importorskip("matplotlib")
-    assert ep.load().__name__ == "XeonPowerPointGenerator"
-
-
-def test_report_pptx_without_the_plotting_stack_names_the_fix_and_exits_2(
-        without_plotting, monkeypatch, store):
-    """The driver image leaves matplotlib out, and `report --format pptx` there ended in
-    a ModuleNotFoundError traceback. A missing dependency is a refused configuration:
-    one line that says what to install, and exit 2."""
+def test_report_pptx_without_a_generator_names_the_fix_and_exits_2(monkeypatch, store):
+    """The driver image has no deck generator that loads. A missing generator is a
+    refused configuration: one line that says what to install, and exit 2."""
     from typer.testing import CliRunner
 
-    from agentsysperf.cli import app
+    from agentsysperf import cli
 
+    monkeypatch.setattr(cli, "discover_report_generators", lambda: {})
     monkeypatch.setenv("AGENTSYSPERF_STORE_DSN", store.dsn)
     monkeypatch.delenv("AGENTSYSPERF_STORE_URL", raising=False)
     store.store_run_metadata(run_id="r", metadata={"start_time": 1})
     store._get_connection().commit()
 
-    res = CliRunner().invoke(app, ["report", "r", "--format", "pptx"])
+    res = CliRunner().invoke(cli.app, ["report", "r", "--format", "pptx"])
     assert res.exit_code == 2, res.output
     assert res.exception is None or isinstance(res.exception, SystemExit), res.exception
     # rich wraps the line at the terminal's width, so compare it whitespace-normalised.
     out = " ".join(res.output.split())
-    assert "pip install matplotlib seaborn python-pptx" in out
+    assert "pip install -e plugins/intel" in out
     assert "--format md" in out
     assert "Traceback" not in out

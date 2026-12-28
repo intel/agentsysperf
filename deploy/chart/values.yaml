@@ -18,7 +18,7 @@ image:
   # Built from deploy/driver/Dockerfile with the REPO ROOT as context, as root (k8s.io,
   # the containerd namespace the kubelet reads, belongs to the rootful containerd):
   #   sudo nerdctl -n k8s.io build --build-arg AGENTSYSPERF_SOURCE_REF="$(git describe --always --dirty --match 'v[0-9]*')" \
-  #     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.0 .
+  #     -f deploy/driver/Dockerfile -t agentsysperf-driver:2.0.1 .
   repository: agentsysperf-driver
   # "" = the chart's appVersion, the tag the build above gives the image.
   tag: ""

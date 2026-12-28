@@ -103,7 +103,9 @@ def load_platform():
         "dram_bw_source": p.dram_bw_source,
         "has_amx": p.has_amx,
         "has_avx512": p.has_avx512,
+        "has_sve": p.has_sve,
         "vendor": p.vendor,
+        "uarch_source": p.uarch_source,
     }
 
 
@@ -127,6 +129,18 @@ def load_preflight():
 # unchanged — only the SOURCE of `raw` moved. See src/agentsysperf/dashboard_data.py.
 import agentsysperf.dashboard_data as _data
 from agentsysperf.storage.task_outcomes import run_counts
+
+
+# Trademark/brand prefixes dropped from the CPU model string for compact
+# display. Vendor-neutral: covers the common x86 and Arm model strings.
+_CPU_BRAND_PREFIX = re.compile(
+    r"^(?:(?:Intel|INTEL|AMD)(?:\((?:R|TM)\))?\s+)?"
+    r"(?:(?:Xeon|XEON|EPYC|Core|Ryzen)(?:\((?:R|TM)\))?\s+)?"
+)
+
+
+def _short_cpu_name(model_name: str) -> str:
+    return _CPU_BRAND_PREFIX.sub("", model_name or "").strip() or (model_name or "")
 import tempfile
 
 # Scratch root for run artifacts. gettempdir() honours TMPDIR and falls
@@ -170,15 +184,17 @@ def _prov_caption(*parts: str) -> str:
 def _prov_model(model: str) -> str:
     """Shorten a provider-qualified model id for a caption.
 
-    ``bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0`` is unreadable
-    inline; keep the family and version, drop the routing prefix and date.
+    A Bedrock id (``bedrock/<region>.<provider>.<model>-<date>-v1:0``) is
+    unreadable inline; keep the family and version, drop the routing prefix
+    and date.
     """
     if not model:
         return "?"
     short = model.rsplit("/", 1)[-1]
-    for prefix in ("us.anthropic.", "anthropic.", "us."):
-        if short.startswith(prefix):
-            short = short[len(prefix):]
+    if model.startswith("bedrock/"):
+        # Drop the optional cross-region prefix, then the provider namespace.
+        short = re.sub(r"^(?:us|eu|apac|global)\.", "", short)
+        short = re.sub(r"^[a-z][a-z0-9-]*\.(?=[a-z])", "", short)
     # Trim a trailing Bedrock date/revision suffix (…-20250929-v1:0).
     return re.sub(r"-\d{8}(-v\d+[:.]\d+)?$", "", short)
 
@@ -445,10 +461,10 @@ _nav_section = demo_page.split("::")[0]
 
 st.sidebar.markdown("---")
 # Derive the System/Arch/Cores from the live platform (was hardcoded to a
-# specific GNR box). detect_platform() is the source of truth — same data the
+# specific host). detect_platform() is the source of truth — same data the
 # Platform Discovery page shows.
 _plat = load_platform()
-_sys_name = _plat["model_name"].replace("Intel(R) Xeon(R) ", "").replace("INTEL(R) XEON(R) ", "").strip()
+_sys_name = _short_cpu_name(_plat["model_name"])
 st.sidebar.markdown(
     f"<small><b>System</b>: {_sys_name}<br>"
     f"<b>Arch</b>: {_plat['microarchitecture']}<br>"
@@ -464,7 +480,7 @@ st.sidebar.markdown(f"[Langfuse]({_langfuse_host()}) · [Grafana](http://{_HOST}
 
 if demo_page == "Dashboard":
     _plat_info = load_platform()
-    _cpu_short = _plat_info["model_name"].replace("Intel(R) Xeon(R) ", "").replace("INTEL(R) XEON(R) ", "").strip()
+    _cpu_short = _short_cpu_name(_plat_info["model_name"])
     _total_l3 = _plat_info["l3_per_node_mb"] * _plat_info["numa_nodes"]
 
     st.title("AgentSysPerf Dashboard")
@@ -869,7 +885,7 @@ elif demo_page == "Platform::Platform Discovery":
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        st.metric("CPU", platform["model_name"].replace("Intel(R) Xeon(R) ", ""))
+        st.metric("CPU", _short_cpu_name(platform["model_name"]))
         st.metric("Vendor", platform["vendor"])
     with col2:
         st.metric("Microarchitecture", platform["microarchitecture"])
@@ -894,13 +910,27 @@ elif demo_page == "Platform::Platform Discovery":
             help=f"Source: {_src}",
         )
     with col3:
-        st.metric("AMX", "Yes" if platform["has_amx"] else "No")
+        if platform.get("has_sve"):
+            st.metric("SVE", "Yes")
+        else:
+            st.metric("AMX", "Yes" if platform["has_amx"] else "No")
     with col4:
         st.metric("AVX-512", "Yes" if platform["has_avx512"] else "No")
 
     st.markdown("---")
-    st.info("Platform detection recognises **Intel Xeon**, **AMD EPYC** and **Arm Neoverse** "
-            "CPUs and reports what it finds on this host.")
+    # Report what THIS host is and what it can measure, rather than a blanket
+    # platform-support claim the suite has not validated.
+    _vendor = platform.get("vendor", "unknown")
+    _uarch = platform.get("microarchitecture", "unknown")
+    _src = platform.get("uarch_source", "none")
+    st.info(
+        f"Detected: **{_vendor} {_uarch}** (identified via {_src}). "
+        "Portable layers (l1_subspan, l1_system, l3_perf generic events) run on "
+        "Linux x86_64 and aarch64; top-down/TMA (PerfSpect) and EMON are "
+        "Intel-only. Shipped Terminal-Bench task images are x86_64, so "
+        "end-to-end agentic runs are validated on x86_64 only. Each run's "
+        "coverage line states which layers actually produced data."
+    )
 
 
 elif demo_page == "Platform::Pre-flight Validation":
@@ -1311,7 +1341,7 @@ elif demo_page == "Terminal-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -1688,7 +1718,7 @@ elif demo_page == "Tau-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -1917,7 +1947,7 @@ elif demo_page == "SWE-Bench::Agent Performance":
     st.header("Agentic Pipeline Phase Analysis")
     st.markdown("""
     Decomposes agentic workloads into 5 pipeline phases and characterizes
-    each phase's hardware signature. Maps patterns to Intel Xeon optimizations.
+    each phase's hardware signature. Maps patterns to CPU optimizations.
     """)
 
     from agentsysperf.analyzers.phase_profiler import PhaseProfiler, PHASE_LABELS
@@ -2480,7 +2510,7 @@ elif demo_page in ("Terminal-Bench::Scaling", "Tau-Bench::Scaling", "SWE-Bench::
     # ═══ Tab 1: Concurrency Sweep ════════════════════════════════════════
     with _scaling_tab_cs:
         st.caption(
-            "How many agents per vCPU before this Xeon saturates? Sweeps "
+            "How many agents per vCPU before this CPU saturates? Sweeps "
             "density = concurrency ÷ vCPU and finds the knee + bottleneck "
             "(ScalingAnalyzer). Normalized by core count, so the knee is comparable "
             "across SKUs. ↔ the Density Study page does the multi-dimensional why."
@@ -4287,7 +4317,7 @@ elif demo_page == "Platform::Architecture":
 | Prometheus | Push or scrape mode |
 | Grafana | Auto-provisioned dashboard |
 | SQLite / PostgreSQL | Result store (SQLite unless a DSN names PostgreSQL) |
-| PowerPoint | Xeon report generator |
+| PowerPoint | Intel plugin report generator (agentsysperf-intel) |
 """)
 
     st.markdown("---")

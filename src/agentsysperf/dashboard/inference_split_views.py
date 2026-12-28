@@ -833,7 +833,7 @@ def absence_ledger(gpu_tier_spans: int, tier_census: Optional[Dict[str, int]] = 
          "Consequence": "PerfSpect needs a 30 s span floor; phase spans here are "
                         "0.03–6.2 s, so per-phase TMA is structurally impossible, "
                         "and perfspect was disabled on the multinode runs.",
-         "Where to look": "src/agentsysperf/measurements/perfspect/measurement.py (MIN_SPAN_S)"},
+         "Where to look": "plugins/intel/agentsysperf_intel/measurements/perfspect/measurement.py (MIN_SPAN_S)"},
         {"Not measured": "Per-node CPU attribution for this page",
          "Consequence": "runs.host_id is the driver and runs.hardware_sku "
                         "is the driver's part on every run; spans.node_id holds span "

@@ -15,7 +15,7 @@ from enum import Enum
 from typing import List, Set
 
 
-# ─── Granite Rapids SNC3 Topology ─────────────────────────────────────────────
+# ─── Reference host topology (96C, SNC3) ───────────────────────────────────────
 
 NUMA_NODES = {
     0: list(range(0, 32)),    # physical cores

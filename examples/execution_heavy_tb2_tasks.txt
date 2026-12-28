@@ -1,7 +1,7 @@
 # Execution-Heavy Terminal-Bench 2 Tasks
 #
 # Curated list of TB2 tasks with significant computational/execution overhead
-# for Xeon-centric benchmarking. Focus on CPU-bound workloads (compilation,
+# for CPU-centric benchmarking. Focus on CPU-bound workloads (compilation,
 # computation, data processing) rather than LLM-heavy tasks.
 #
 # Usage:

@@ -13,7 +13,7 @@ Distinct from ``l1_subspan`` (per-span psutil, "what did THIS span use").
 the signal a concurrency sweep needs: how the box behaves as N agents pile on.
 
 This is the AgentSysPerf port of an earlier harness's mpstat/vmstat sampling
-(``harness/scripts/perf_sampler.py``). Because EMR does
+(``harness/scripts/perf_sampler.py``). Because the reference CPU host does
 not ship sysstat (no ``mpstat``/``iostat``) but the same numbers live in
 ``/proc``, the sampler reads ``/proc/stat`` + ``/proc/meminfo`` directly in a
 background thread — dependency-free, with precise monotonic timestamps for

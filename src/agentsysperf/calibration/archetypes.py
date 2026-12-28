@@ -79,7 +79,7 @@ def _core_bound_matmul() -> None:
     """Matrix multiplication (compute-bound).
 
     Expected: high IPC, core-bound classification.
-    On AMX-enabled Xeon with bf16, this should saturate tile units.
+    On a CPU with matrix units and bf16 support, this should saturate them.
     """
     import numpy as np
     n = 1024

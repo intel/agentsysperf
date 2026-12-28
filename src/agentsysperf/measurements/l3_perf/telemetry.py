@@ -23,7 +23,7 @@ profile is engaged; if no, the run aborts — per the design's
 "abort, don't degrade" principle.
 
 Note on event availability: ``perf list`` reports thousands of vendor
-events on Xeon, but the set actually accessible at a given paranoid
+events on the CPU, but the set actually accessible at a given paranoid
 level / SKU varies. This plugin advertises only generic events as
 ``available_events`` because per the no-fabricated-PMU-codes rule in
 the README's *Integrity principles* we must NOT fabricate PMU
@@ -31,7 +31,7 @@ codes for unknown SKUs. Optimization profiles that need
 vendor-specific events ship their own telemetry plugin (e.g.
 ``intel_pcm`` for uncore PMC + RAPL).
 
-Consequence for the shipped Xeon profiles: the names they declare in
+Consequence for vendor-plugin profiles (e.g. the Intel AMX arms): the names they declare in
 ``SPEC.verify_counters`` are derived metrics
 (``amx_active_cycle_ratio``, ``hugepage_fault_ratio``, ...), and
 ``available_events`` is matched against them literally — see the naming

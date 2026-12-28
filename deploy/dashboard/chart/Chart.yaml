@@ -9,5 +9,5 @@ description: >-
   authentication of its own and is not intended for production use; whoever deploys it
   secures it and restricts network access to it.
 type: application
-version: 0.4.1
-appVersion: "2.0.0"
+version: 0.4.2
+appVersion: "2.0.1"

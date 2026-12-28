@@ -24,7 +24,7 @@ AgentSysPerf must answer two different questions about the same benchmark:
    provisioning? This needs sub-task spans (`admit`/`reason`/`act`/`commit`) and
    per-span L1/L3 records.
 2. **Density / throughput / knee across many agents.** How many concurrent
-   agents does this Xeon sustain before per-agent throughput falls?
+   agents does this CPU sustain before per-agent throughput falls?
 
 These have incompatible measurement requirements, which is the crux.
 
@@ -93,7 +93,7 @@ Two supporting reasons:
   depends on is absent.
 - The commit that introduced the loop flagged the confound on day one and it was never addressed:
   "this fingerprint is local Python+shell with the LLM as a network blocking
-  wait; **swap to local vLLM for representative on-Xeon workload
+  wait; **swap to local vLLM for representative on-CPU workload
   measurement**." Measured 2026-07-31: `reason` is 48.8 % of wall time and is
   remote AWS Bedrock. A sweep on this path measures Bedrock's queue.
 

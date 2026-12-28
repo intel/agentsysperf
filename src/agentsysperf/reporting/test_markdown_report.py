@@ -93,8 +93,17 @@ def test_cli_report_bad_format(tmp_path, monkeypatch, store):
     monkeypatch.delenv("AGENTSYSPERF_STORE_URL", raising=False)
     _seed(store)
     res = runner.invoke(app, ["report", "r", "--format", "html"])
-    assert res.exit_code == 1
-    assert "Unknown format" in res.output
+    assert res.exit_code == 2
+    assert "no installed report generator produces 'html'" in res.output
+
+
+def test_pptx_without_a_plugin_points_at_the_intel_plugin(monkeypatch):
+    from agentsysperf import cli
+
+    monkeypatch.setattr(cli, "discover_report_generators", lambda: {})
+    import pytest
+    with pytest.raises(ValueError, match="plugins/intel"):
+        cli._pick_report_generator("pptx")
 
 
 # ── per-task verdicts are distinguishable; no fabricated model ──

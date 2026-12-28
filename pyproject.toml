@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentsysperf"
-version = "2.0.0"
+version = "2.0.1"
 description = "Pluggable benchmark suite for end-to-end agentic AI stacks"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -139,7 +139,8 @@ agentsysperf = "agentsysperf.cli:main"
 
 [tool.pytest.ini_options]
 # Tests are co-located with the code they cover (src/agentsysperf/**/test_*.py).
-testpaths = ["src/agentsysperf"]
+# plugins/*/tests skip themselves when that plugin is not installed.
+testpaths = ["src/agentsysperf", "plugins"]
 python_files = ["test_*.py"]
 addopts = "-q"
 markers = [
@@ -152,7 +153,7 @@ markers = [
 ]
 
 [tool.bandit]
-# Run with:  bandit -c pyproject.toml -r src scripts examples experiments deploy *.py -ll
+# Run with:  bandit -c pyproject.toml -r src plugins scripts examples experiments deploy *.py -ll
 # (needs `bandit[toml]`)
 #
 # Tests are excluded, not annotated. `assert` IS the test protocol (pytest
@@ -231,22 +232,16 @@ select = ["E9", "F811", "F821"]
 [project.entry-points."agentsysperf.benchmarks"]
 synthetic_cpu = "agentsysperf.benchmarks.synthetic_cpu:SyntheticCpuAdapter"
 terminal_bench = "agentsysperf.benchmarks.terminal_bench:TerminalBenchAdapter"
-# The scored path (Harbor-packaged swebench-verified). The older mini-swe-agent
-# SWEBenchAdapter is deliberately not registered: it runs no test, so it can only
-# report UNSCORED, and a discoverable plugin that cannot score is a trap.
+# Harbor-packaged swebench-verified. The mini-swe-agent SWEBenchAdapter is a library
+# class with its own benchmark name, not a second entry point.
 swe_bench = "agentsysperf.benchmarks.swe_bench:SweBenchVerifiedAdapter"
 vllm_inference = "agentsysperf.benchmarks.vllm_inference:VLLMInferenceAdapter"
-# Same rule as SWEBenchAdapter above, applied to the other two UNSCORED
-# adapters. Both are importable and still record latency/telemetry; neither is
-# discoverable, because `agentsysperf list` offering a benchmark that cannot
-# produce a verdict is the trap that rule exists to prevent.
-#   openclaw  — grades the agent's prose with an in-tree keyword heuristic
-#               against no upstream dataset (placeholder reference URL).
-#   tau_bench — never reads tau2's per-task reward; its old fallback returned
-#               reward=0.5 for any reply that did not raise, which made a 100%
-#               pass rate the default outcome on any host without tau2.
+tau_bench = "agentsysperf.benchmarks.tau_bench:TauBenchAdapter"
+# openclaw is importable and still records latency/telemetry, but is not registered:
+# it grades the agent's prose with an in-tree keyword heuristic against no upstream
+# dataset, and `agentsysperf list` must not offer a benchmark that cannot produce a
+# verdict.
 # openclaw = "agentsysperf.benchmarks.openclaw:OpenClawAdapter"
-# tau_bench = "agentsysperf.benchmarks.tau_bench:TauBenchAdapter"
 
 [project.entry-points."agentsysperf.measurements"]
 l1_subspan = "agentsysperf.measurements.l1_subspan:L1SubSpanMeasurement"
@@ -255,9 +250,9 @@ l3_perf = "agentsysperf.measurements.l3_perf:L3PerfMeasurement"
 l3_cgroup = "agentsysperf.measurements.l3_cgroup:CgroupPmuMeasurement"
 net = "agentsysperf.measurements.net:NetTelemetryMeasurement"
 cgroup_cpu = "agentsysperf.measurements.cgroup_cpu:CgroupCpuMeasurement"
-perfspect = "agentsysperf.measurements.perfspect:PerfSpectMeasurement"
-# EMON (Intel SEP-based) is not in this release and is kept out of vendor-neutral
-# core; a plugin that provides it registers this `emon` entry point when installed.
+# Vendor-specific layers ship in the vendor plugins under plugins/: PerfSpect TMA
+# (`perfspect`) is in plugins/intel. EMON (Intel SEP-based) is not in this release;
+# a plugin that provides it registers an `emon` entry point when installed.
 
 # Host package power (turbostat PkgWatt). Not pmu_exclusive: it reads RAPL/MSR, so
 # it composes with whichever PMU layer owns the counters rather than competing.
@@ -282,11 +277,9 @@ terminus-2 = "agentsysperf.agent_loops.terminus2_invoker:Terminus2AgentInvoker"
 
 [project.entry-points."agentsysperf.optimization_profiles"]
 base = "agentsysperf.optimization_profiles:BaseProfile"
-amx_only = "agentsysperf.optimization_profiles:AMXOnlyProfile"
-amx_onednn = "agentsysperf.optimization_profiles:AMXoneDNNProfile"
-amx_numa_hugepages = "agentsysperf.optimization_profiles:AMXNumaHugepagesProfile"
-full_xeon = "agentsysperf.optimization_profiles:FullXeonProfile"
-openvino_xeon = "agentsysperf.optimization_profiles:OpenVINOXeonProfile"
+tuned_host = "agentsysperf.optimization_profiles:TunedHostProfile"
+# Vendor-specific profiles (amx_only, amx_onednn, amx_numa_hugepages,
+# full_xeon, openvino_xeon) ship in plugins/intel.
 
 [project.entry-points."agentsysperf.hardware_telemetry"]
 perf_stat = "agentsysperf.measurements.l3_perf:PerfStatTelemetry"
@@ -321,7 +314,7 @@ docker = "agentsysperf.engines.builtin:DockerEngine"
 k8s-sandbox = "agentsysperf.engines.builtin:K8sSandboxEngine"
 
 [project.entry-points."agentsysperf.report_generators"]
-xeon_pptx = "agentsysperf.reporting:XeonPowerPointGenerator"
+# The Intel-branded PowerPoint deck (`xeon_pptx`) ships in plugins/intel.
 markdown = "agentsysperf.reporting:MarkdownReportGenerator"
 
 # src layout: the import package is src/agentsysperf, so a wheel ships exactly one

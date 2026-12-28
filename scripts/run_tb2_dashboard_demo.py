@@ -35,6 +35,7 @@ from agentsysperf.benchmarks.terminal_bench.harbor_loader import load_tasks_from
 from agentsysperf.protocols import discover_measurements, discover_analyzers
 from agentsysperf.runner import RunContext, track_span
 from agentsysperf.home import store_dsn
+from agentsysperf.platform.detect import detect_platform
 from agentsysperf.storage import open_store
 
 # 5 representative tasks across CPU profiles; includes a RAG task (mteb-retrieve).
@@ -89,7 +90,7 @@ def main() -> int:
     store = open_store(store_dsn())
     store.store_run_metadata(run_id=RUN_ID, metadata={
         "start_time": int(time.time()),
-        "hardware_sku": "Intel Xeon Platinum 8592+",
+        "hardware_sku": detect_platform().model_name,
         "model": MODEL,
     })
     print(f"   measurements={list(measurements)}  analyzers={list(analyzers)}\n")

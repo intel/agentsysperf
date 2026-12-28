@@ -189,6 +189,16 @@ fails at once, as an execution error whether or not the agent had run a command;
 which clients retry, once burned 1200 s on 370 misses for one task. `grep -c "fixture
 miss"` over a rung's log must be 0.
 
+**A replay divergence shows up as a 422.** The task's commands printed something other than
+the recording, so the turns after it answer a terminal that does not exist. The proxy
+refuses the turn (`--on-divergence flag` serves it), names it in the
+`X-AgentSysPerf-Replay-Divergence` header, and the span's `failure_kind` is
+`replay_diverged`. The task run is stored `invalid` and the rung exits 1. A fixture
+recorded before 2.0.1 is refused at the start; record it again, or pass
+`--allow-unverified-fixture` (`streams.extraArgs` in the chart, `REPLAY_ARGS` for the
+ladder scripts) and get `invalid` task runs (`docs/benchmark/methodology.md`, *Replay
+validity*).
+
 **Leaked Sandboxes change the substrate.** Pods from *failed* tasks once survived for
 hours on the node under measurement while cleanup reported zero remaining; `ladder.sh`
 warns if any run-group Sandboxes exist before it starts

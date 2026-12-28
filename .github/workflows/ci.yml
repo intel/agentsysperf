@@ -85,7 +85,9 @@ jobs:
       # it backtracks into pandas 2.1.0's source build, which fails.
       - run: python -m pip install --upgrade "pip>=25.1"
       - name: Install with every extra the suite imports
-        run: pip install -e ".[dev,dashboard,analytics,sandbox,postgres,trace]"
+        run: |
+          pip install -e ".[dev,dashboard,analytics,sandbox,postgres,trace]"
+          pip install -e plugins/intel -e plugins/amd -e plugins/arm
       - name: Run the suite
         env:
           AGENTSYSPERF_HOME: ${{ runner.temp }}/asp-home
@@ -142,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install "bandit[toml]==1.9.4"
-      - run: bandit -c pyproject.toml -r src scripts examples deploy -ll
+      - run: bandit -c pyproject.toml -r src plugins scripts examples deploy -ll
 
   pip-audit:
     name: pip-audit (requirements.txt)

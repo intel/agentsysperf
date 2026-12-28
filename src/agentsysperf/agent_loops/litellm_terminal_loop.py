@@ -60,7 +60,12 @@ from agentsysperf.benchmarks.environments.base import (
     EnvironmentBackend,
     SyncEnvironmentWrapper,
 )
-from agentsysperf.replay.fixture import FIXTURE_MISS_HEADER, FIXTURE_MISS_MARKER
+from agentsysperf.replay.fixture import (
+    FIXTURE_MISS_HEADER,
+    FIXTURE_MISS_MARKER,
+    REPLAY_DIVERGENCE_HEADER,
+    REPLAY_DIVERGENCE_MARKER,
+)
 from agentsysperf.runner import RunContext, track_span
 
 logger = logging.getLogger(__name__)
@@ -99,6 +104,10 @@ UNIDENTIFIED = "unidentified"
 #: ``FIXTURE_MISS_HEADER``): the fixture cannot answer, so the trial is no measurement,
 #: before or after a command.
 REPLAY_MISS = "replay_miss"
+#: The proxy refused to go on (``REPLAY_DIVERGENCE_HEADER``): the command output this
+#: request carries is not the one the recorded reply answers, so the trial is no
+#: measurement either.
+REPLAY_DIVERGED = "replay_diverged"
 #: The gateway's content-safety guardrail refused the request (``llm_path.
 #: GUARDRAIL_BLOCK_PREFIX``), as an error or as a reply: a policy of the gateway, not the
 #: model's answer and not the agent's doing, so it counts as an endpoint failure does.
@@ -149,16 +158,17 @@ def _status_code(exc: BaseException) -> Optional[int]:
     return None
 
 
-def _replay_miss(exc: BaseException) -> Optional[Dict[str, Any]]:
-    """The replay proxy's miss header (``{"fixture", "trial", "turn"}``) if *exc* is a
-    fixture miss, else None. Read from the response headers each layer keeps (litellm's
-    exception, litellm's provider error, the openai SDK's), not from the message."""
+def _replay_refusal(exc: BaseException, header: str) -> Optional[Dict[str, Any]]:
+    """What the replay proxy said in *header* (``{"fixture", "trial", "turn", ...}``) if
+    *exc* carries it, else None. Read from the response headers each layer keeps
+    (litellm's exception, litellm's provider error, the openai SDK's), not from the
+    message."""
     for e in _exception_chain(exc):
         for headers in (getattr(e, "litellm_response_headers", None), getattr(e, "headers", None),
                         getattr(getattr(e, "response", None), "headers", None)):
             if not hasattr(headers, "get"):
                 continue
-            said = headers.get(FIXTURE_MISS_HEADER) or headers.get(FIXTURE_MISS_HEADER.lower())
+            said = headers.get(header) or headers.get(header.lower())
             if said:
                 try:
                     miss = json.loads(said)
@@ -166,6 +176,11 @@ def _replay_miss(exc: BaseException) -> Optional[Dict[str, Any]]:
                     miss = None
                 return miss if isinstance(miss, dict) else {"fixture": None, "trial": said}
     return None
+
+
+def _replay_miss(exc: BaseException) -> Optional[Dict[str, Any]]:
+    """The proxy's fixture-miss header, parsed, if *exc* is a fixture miss."""
+    return _replay_refusal(exc, FIXTURE_MISS_HEADER)
 
 
 def _exception_headers(exc: BaseException) -> Dict[str, str]:
@@ -195,6 +210,14 @@ def _replay_miss_error(miss: Mapping[str, Any]) -> str:
     return (f"{FIXTURE_MISS_MARKER}: replay fixture {miss.get('fixture') or '(unnamed)'} has no "
             f"reply for request key trial={miss.get('trial')} turn={miss.get('turn')}; the "
             f"fixture cannot answer this trial, so it measured nothing")
+
+
+def _replay_divergence_error(said: Mapping[str, Any]) -> str:
+    """A trial's error for a diverged replay: which fixture, where, and how it differed."""
+    return (f"{REPLAY_DIVERGENCE_MARKER}: replay fixture {said.get('fixture') or '(unnamed)'} "
+            f"trial={said.get('trial')} turn={said.get('turn')}: this host's command output "
+            f"is not the recorded one ({said.get('detail') or 'no detail'}), so the recorded "
+            f"reply does not apply")
 
 
 def _failure_kind(exc: BaseException) -> str:
@@ -351,7 +374,7 @@ class TurnRecord:
     # `_configuration_error`); the trial and the run both stop on it.
     config_error: Optional[str] = None
     # Set when the model call raised: what caused it (INFRASTRUCTURE, MODEL_LIMIT,
-    # CONFIGURATION, UNIDENTIFIED or REPLAY_MISS), read from the exception when it was caught.
+    # CONFIGURATION, UNIDENTIFIED, REPLAY_MISS or REPLAY_DIVERGED), read from the exception when it was caught.
     # GUARDRAIL_BLOCK when the gateway's guardrail refused it, as an error or as a reply.
     failure_kind: Optional[str] = None
     # Set on the turn after which the loop stopped sending tools and parsed ReACT text
@@ -519,7 +542,7 @@ class LiteLLMTerminalAgentLoop:
     ----------
     model:
         LiteLLM model identifier (e.g. ``"gpt-4o-mini"``,
-        ``"openai/gpt-4o-mini"``, ``"anthropic/claude-haiku-4-5"``).
+        ``"openai/gpt-4o-mini"``, ``"bedrock/<model id>"``).
     env:
         Environment backend the agent operates in.
     max_turns:
@@ -617,7 +640,7 @@ class LiteLLMTerminalAgentLoop:
                 result.total_prompt_tokens += record.prompt_tokens
                 result.total_completion_tokens += record.completion_tokens
 
-                # A replay fixture miss is permanent — the fixture cannot gain
+                # A replay fixture miss or divergence is permanent — the fixture cannot gain
                 # the missing turn while the run is in flight. Continuing just
                 # replays the same failure for every remaining turn (observed:
                 # turns 0..199 on one miss), which buries the real cause and
@@ -625,8 +648,8 @@ class LiteLLMTerminalAgentLoop:
                 # replayed trial the fixture cannot finish measured nothing), and
                 # surface the fixture and the trial_key, which is the only thing
                 # that identifies the missing entry. Known by the proxy's header,
-                # not by the message: as a 400 it would read as the model's limit.
-                if record.failure_kind == REPLAY_MISS:
+                # not by the message: as a 4xx it would read as the model's limit.
+                if record.failure_kind in (REPLAY_MISS, REPLAY_DIVERGED):
                     result.error = record.error
                     logger.error(
                         "Aborting %s at turn %d: %s", task_id, turn_idx, record.error
@@ -837,11 +860,16 @@ class LiteLLMTerminalAgentLoop:
             response = litellm.completion(**kwargs)
         except Exception as e:
             miss = _replay_miss(e)
-            blocked = None if miss is not None else _guardrail_block(e)
+            diverged = None if miss is not None else _replay_refusal(e, REPLAY_DIVERGENCE_HEADER)
+            blocked = (None if miss is not None or diverged is not None
+                       else _guardrail_block(e))
             record.litellm_version = _exception_headers(e).get(llm_path.VERSION_HEADER)
             if miss is not None:
                 record.error = _replay_miss_error(miss)
                 record.failure_kind = REPLAY_MISS
+            elif diverged is not None:
+                record.error = _replay_divergence_error(diverged)
+                record.failure_kind = REPLAY_DIVERGED
             elif blocked is not None:
                 record.error = f"{GENERATION_FAILED}: {GUARDRAIL_BLOCKED}: {blocked}"
                 record.failure_kind = GUARDRAIL_BLOCK

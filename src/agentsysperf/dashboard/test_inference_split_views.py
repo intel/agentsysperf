@@ -91,7 +91,7 @@ def _spans():
     def call(task, dur_us, t_in, t_out, cost):
         return {"span_id": f"{task}/llm", "task_id": task, "span_kind": "llm_call",
                 "duration_us": dur_us, "tokens_in": t_in, "tokens_out": t_out,
-                "cost_usd": cost, "model_id": "bedrock/us.anthropic.claude-haiku-4-5",
+                "cost_usd": cost, "model_id": "openai/example-model",
                 "error": None}
     return [
         call("terminal-bench/fix-git", 4022000, 4800, 170, 0.0121),

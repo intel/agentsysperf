@@ -559,7 +559,7 @@ def test_without_the_toolkit_the_router_token_is_the_values_and_never_the_contra
 
 def test_every_job_names_the_chart_and_release_that_rendered_it():
     env = _env(_job())
-    assert env["AGENTSYSPERF_CHART"] == "agentsysperf-driver-0.2.8"
+    assert env["AGENTSYSPERF_CHART"] == "agentsysperf-driver-0.2.9"
     assert env["AGENTSYSPERF_RELEASE"] == "t/1"
 
 

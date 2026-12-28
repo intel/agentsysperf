@@ -52,8 +52,10 @@
 #   RUN_PREFIX=w0x .venv/bin/python scripts/run-streams/summarize.py   # re-print the table later
 #
 # Env: NODE POOL N_VALUES TIMEOUT STREAM_MULTIPLE FIXTURE LOGDIR RUN_PREFIX
-#      TASKS_FILE SCREEN STAGGER PREFETCH NODE_WINDOW NODES
+#      TASKS_FILE SCREEN STAGGER PREFETCH NODE_WINDOW NODES REPLAY_ARGS
 # FIXTURE is required: a replay fixture you recorded. None ships with the repo.
+# REPLAY_ARGS="--allow-unverified-fixture" replays one recorded before 2.0.1 (its runs
+# are stored invalid: nothing can say whether they diverged).
 #
 # Writes logs and a summary table to $LOGDIR (printed at the end). Reads
 # nothing from, and writes nothing to, harness/results/.
@@ -270,7 +272,7 @@ for N in $N_VALUES; do
   timeout $((TIMEOUT * NTASKS + 600)) .venv/bin/agentsysperf run-streams \
     --slots "$N" \
     --tasks "$TASKS" \
-    --replay "$FIXTURE" \
+    --replay "$FIXTURE" ${REPLAY_ARGS:-} \
     --stream-multiple "$STREAM_MULTIPLE" \
     --launch-stagger "$STAGGER" \
     --timeout "$TIMEOUT" \

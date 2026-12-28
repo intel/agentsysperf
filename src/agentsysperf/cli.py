@@ -38,6 +38,7 @@ from agentsysperf.protocols import (
     discover_hardware_telemetry,
     discover_measurements,
     discover_optimization_profiles,
+    discover_report_generators,
 )
 
 app = typer.Typer(
@@ -464,20 +465,28 @@ def profiles_list() -> None:
     plat = detect_platform()
     table = Table(title="Optimization profiles", show_lines=False)
     table.add_column("Name", style="cyan", no_wrap=True)
+    table.add_column("Vendor", style="yellow")
     table.add_column("Requires", style="magenta")
+    table.add_column("Host state", style="blue")
     table.add_column("Applicable here", style="green")
     table.add_column("Class", style="dim")
     for name, prof in sorted(profiles.items()):
         requires = getattr(prof, "requires", ()) or ()
         missing = prof.unsupported_on(plat) if hasattr(prof, "unsupported_on") else []
-        applicable = (
-            "[green]yes[/green]"
-            if not missing
-            else f"[red]no — host lacks {', '.join(missing)}[/red]"
-        )
+        host_fail = prof.host_state_failures() if hasattr(prof, "host_state_failures") else []
+        if missing:
+            applicable = f"[red]no — host lacks {', '.join(missing)}[/red]"
+        elif host_fail:
+            applicable = f"[yellow]not now — {len(host_fail)} host setting(s) differ[/yellow]"
+        else:
+            applicable = "[green]yes[/green]"
+        spec = getattr(prof, "SPEC", None)
+        hs = getattr(spec, "host_state", {}) or {}
         table.add_row(
             name,
+            getattr(prof, "vendor", None) or "neutral",
             ", ".join(requires) or "—",
+            ", ".join(f"{k}={v}" for k, v in hs.items()) or "—",
             applicable,
             type(prof).__name__,
         )
@@ -485,6 +494,11 @@ def profiles_list() -> None:
     console.print(
         f"[dim]Host: {plat.microarchitecture} · AMX={'yes' if plat.has_amx else 'no'} "
         f"· AVX-512={'yes' if plat.has_avx512 else 'no'}[/dim]"
+    )
+    console.print(
+        "[dim]`agentsysperf run --profile NAME` checks host state and engagement "
+        "counters and aborts if either cannot be verified; runs without --profile "
+        "are recorded as 'uncontrolled'.[/dim]"
     )
 
 
@@ -1032,10 +1046,27 @@ def _print_screen_notes(selection) -> None:
         console.print(f"[yellow]{line}[/yellow]")
 
 
+def _parse_adapter_args(pairs: List[str]) -> dict:
+    """``["k=v", ...]`` -> kwargs; values parsed as JSON when possible."""
+    import json as _json
+
+    out: dict = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key.strip():
+            raise ValueError(f"--adapter-arg expects KEY=VALUE, got {pair!r}")
+        try:
+            out[key.strip()] = _json.loads(raw)
+        except ValueError:
+            out[key.strip()] = raw
+    return out
+
+
 @app.command("run")
 def run(
     benchmark: str = typer.Option("terminal-bench", "--benchmark", "-b",
-                                  help="Benchmark: terminal-bench | swe-bench | synthetic_cpu"),
+                                  help="Benchmark: terminal-bench | swe-bench | synthetic_cpu, or "
+                                       "any installed adapter (`agentsysperf benchmarks list`)"),
     allow_profile_mismatch: bool = typer.Option(
         False, "--allow-profile-mismatch",
         help="Run even if the measurement profile's requirements are unmet (e.g. "
@@ -1045,8 +1076,8 @@ def run(
         None, "--measurement-profile",
         help="Which measurement layers to collect (see `agentsysperf measurements "
              "profiles`). Omitted = every discovered layer. Use 'baseline' for "
-             "cross-vendor comparisons. NOT --profile: that name is reserved for "
-             "the OptimizationProfile plugins, which are a different thing."),
+             "cross-vendor comparisons. NOT --profile, which names the host tuning "
+             "the run is taken under."),
     model: str = typer.Option("gpt-4o-mini", help="LiteLLM model (terminal-bench)"),
     num_tasks: Optional[int] = typer.Option(None, "--num-tasks", "-n",
                                             help="Run the first N tasks"),
@@ -1086,6 +1117,25 @@ def run(
     agent: Optional[str] = typer.Option(None, "--agent",
                                         help="Agent invoker (see `agentsysperf agents list`). "
                                              "Default: litellm, or noop for synthetic"),
+    adapter_arg: Optional[List[str]] = typer.Option(
+        None, "--adapter-arg", "-A",
+        help="KEY=VALUE passed to the benchmark adapter's constructor "
+             "(repeatable; VALUE parsed as JSON when it parses, else a string), "
+             "e.g. -A subset=verified -A split=test"),
+    on_divergence: str = typer.Option(
+        "abort", "--on-divergence",
+        help="--replay: abort (fail a task whose command output differs from the "
+             "recording) | flag (keep going; the run is stored as invalid)"),
+    allow_unverified_fixture: bool = typer.Option(
+        False, "--allow-unverified-fixture",
+        help="--replay a legacy fixture with no observation fingerprints "
+             "(the run is stored as invalid/unverified)"),
+    optimization_profile: Optional[str] = typer.Option(
+        None, "--profile",
+        help="Optimization profile to run under (`agentsysperf profiles list`). "
+             "Its host preconditions are checked before the run and its "
+             "engagement counters verified; a profile that cannot be verified "
+             "aborts the run. Omitted: the run is recorded as 'uncontrolled'."),
     verbose: bool = typer.Option(False, "--verbose", "-v",
                                  help="Show INFO logs, including why a probe or analyzer skipped"),
 ) -> None:
@@ -1159,7 +1209,17 @@ def run(
     mode = "record" if record else "replay" if replay else "off"
     fixture = record or replay
 
-    adapter_kwargs: dict = {"force_build": False}
+    from agentsysperf.run_driver import benchmark_takes_engine
+
+    try:
+        extra_kwargs = _parse_adapter_args(adapter_arg or [])
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(1)
+    # force_build is the Harbor adapters' argument; another adapter's constructor
+    # would refuse it.
+    adapter_kwargs: dict = {"force_build": False} if benchmark_takes_engine(benchmark) else {}
+    adapter_kwargs.update(extra_kwargs)
     binding = _bind_engine("run", engine=engine, environment=environment, benchmark=benchmark,
                            options={"sandbox_router": sandbox_router,
                                     "sandbox_provision": sandbox_provision,
@@ -1199,6 +1259,9 @@ def run(
         # Only here: run-streams workers copy a base cfg built without it, so
         # hundreds of slots never interleave progress text.
         progress=True,
+        optimization_profile=optimization_profile,
+        on_divergence=on_divergence,
+        allow_unverified_fixture=allow_unverified_fixture,
     )
     # A Sandbox booted from the task's own image needs python3 and pip in it. `auto`, the
     # default, boots every task whose image resolves from that image, so it is screened
@@ -1263,6 +1326,10 @@ def run(
             f"[green]Run {summary.run_id}: {counts.summary()}, "
             f"{summary.records} records.[/green]"
         )
+    if not summary.valid:
+        console.print("[red]Run is INVALID (its data is stored, marked invalid):[/red]")
+        for why in summary.invalid_reasons:
+            console.print(f"  - {why}", style="red", markup=False)
     if summary.coverage is not None:
         cov = summary.coverage
         # Amber when anything was silent: "9 records" alone reads as success,
@@ -1281,6 +1348,8 @@ def run(
     _push_run_metrics(summary.run_id)
     if errors:
         raise typer.Exit(1)
+    if not summary.valid:
+        raise typer.Exit(2)
 
 
 def _failure_text(exc: BaseException) -> str:
@@ -1356,6 +1425,14 @@ def run_streams(
         "--replay",
         help="Replay fixture. Without it, calls use the live model without recording.",
     ),
+    on_divergence: str = typer.Option(
+        "abort", "--on-divergence",
+        help="--replay: abort (fail a task whose command output differs from the "
+             "recording) | flag (keep going; its run is stored as invalid)"),
+    allow_unverified_fixture: bool = typer.Option(
+        False, "--allow-unverified-fixture",
+        help="--replay a legacy fixture with no observation fingerprints "
+             "(every task run is stored as invalid/unverified)"),
     timeout: int = typer.Option(3600, "--timeout", min=1,
                                 help="Per-task wall-clock cap in seconds"),
     max_turns: int = typer.Option(
@@ -1480,7 +1557,8 @@ def run_streams(
                         tasks=None if default_set else tasks,
                         slots=n, rungs=None, total_cores=None, pin_cores=False,
                         max_slots=max_slots, stream_multiple=stream_multiple, model=model,
-                        replay=replay, timeout=timeout, max_turns=max_turns,
+                        replay=replay, on_divergence=on_divergence,
+                        allow_unverified_fixture=allow_unverified_fixture, timeout=timeout, max_turns=max_turns,
                         launch_stagger=launch_stagger, run_id=f"{base}_n{n}", output=output,
                         dataset=dataset, ref=ref, engine=engine,
                         sandbox_provision=sandbox_provision, verbose=verbose,
@@ -1554,6 +1632,8 @@ def run_streams(
         output_dir=output,
         replay_mode="replay" if replay else "off",
         fixture=replay,
+        on_divergence=on_divergence,
+        allow_unverified_fixture=allow_unverified_fixture,
         dataset_name=dataset,
         dataset_ref=ref,
         adapter_kwargs=adapter_kwargs,
@@ -1635,47 +1715,81 @@ def run_streams(
             f"{result['passed']}/{result['total']} {outcome} passed "
             "(recorded; non-fatal for stream execution)[/yellow]"
         )
-    if execution_failures:
+    invalid = [r for r in results if r.get("invalid_reasons")]
+    if invalid:
+        console.print(f"[red]{len(invalid)} task run(s) are INVALID (stored, marked "
+                      f"invalid):[/red]")
+        for result in invalid:
+            console.print(f"  - {result['task']}: {'; '.join(result['invalid_reasons'])}",
+                          style="red", markup=False)
+    # 1, not run's 2: a --rungs ladder reads 2 as a refused configuration and stops.
+    if execution_failures or invalid:
         raise typer.Exit(1)
+
+
+def _pick_report_generator(fmt: str, name: Optional[str] = None):
+    """The report generator for ``fmt``: core markdown, or a discovered plugin.
+
+    Vendor-branded generators are plugins, so the core never decides which
+    vendor's deck a run gets. Raises ValueError naming what is installed.
+    """
+    if fmt == "md" and name in (None, "markdown"):
+        from agentsysperf.reporting import MarkdownReportGenerator
+        return MarkdownReportGenerator()
+    gens = discover_report_generators()
+    if name is not None:
+        gen = gens.get(name)
+        if gen is None:
+            raise ValueError(f"report generator {name!r} is not installed "
+                             f"(installed: {', '.join(sorted(gens)) or 'none'})")
+        if fmt not in set(getattr(gen, "output_formats", ()) or ()):
+            raise ValueError(f"{name!r} does not produce {fmt!r} "
+                             f"(it produces: {sorted(getattr(gen, 'output_formats', ()))})")
+        return gen
+    able = sorted(n for n, g in gens.items()
+                  if fmt in set(getattr(g, "output_formats", ()) or ()))
+    if not able:
+        hint = (" The Intel-branded PowerPoint deck is in the Intel plugin: "
+                "pip install -e plugins/intel (it needs matplotlib, seaborn and "
+                "python-pptx). --format md needs no plugin." if fmt == "pptx" else "")
+        raise ValueError(f"no installed report generator produces {fmt!r}.{hint}")
+    if len(able) > 1:
+        raise ValueError(f"several report generators produce {fmt!r} ({', '.join(able)}); "
+                         f"choose one with --generator")
+    return gens[able[0]]
 
 
 @app.command("report")
 def report(
     run_id: str = typer.Argument(..., help="Run id to report on"),
-    format: str = typer.Option("md", "--format", help="Report format: 'md' or 'pptx'"),
+    format: str = typer.Option("md", "--format",
+                               help="Report format: md (core) or any format an installed "
+                                    "report-generator plugin provides (e.g. pptx via "
+                                    "plugins/intel)"),
     out: Optional[Path] = typer.Option(None, "--out", help="Output path (default: <run_id>.<ext>)"),
+    generator: Optional[str] = typer.Option(
+        None, "--generator",
+        help="Report-generator plugin to use when several provide --format "
+             "(`agentsysperf list` shows them)"),
 ) -> None:
     """Generate a report for a run from the canonical store.
 
     Examples:
         agentsysperf report dashboard_demo --format md
-        agentsysperf report dashboard_demo --format pptx --out /tmp/report.pptx
+        agentsysperf report dashboard_demo --format pptx --out /tmp/report.pptx   # needs a pptx plugin
     """
     store = _open_store()
     if store.get_run(run_id) is None:
         console.print(f"[red]No run {run_id!r} in the store.[/red]")
         raise typer.Exit(1)
 
-    if format == "md":
-        from agentsysperf.reporting import MarkdownReportGenerator
-        gen = MarkdownReportGenerator()
-    elif format == "pptx":
-        # matplotlib, seaborn and python-pptx are core dependencies, but the driver and
-        # dashboard images leave them out on purpose (requirements-driver.txt).
-        try:
-            from agentsysperf.reporting import XeonPowerPointGenerator
-        except ImportError as e:
-            console.print(
-                f"[red]--format pptx needs matplotlib, seaborn and python-pptx, and this "
-                f"install lacks one ({e}): pip install matplotlib seaborn python-pptx, or "
-                f"use --format md (the container images ship md only).[/red]")
-            raise typer.Exit(2)
-        gen = XeonPowerPointGenerator()
-    else:
-        console.print(f"[red]Unknown format {format!r} (use 'md' or 'pptx').[/red]")
-        raise typer.Exit(1)
+    try:
+        gen = _pick_report_generator(format, generator)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(2)
 
-    ext = "md" if format == "md" else "pptx"
+    ext = format
     output_path = out or Path(f"{run_id}.{ext}")
     try:
         written = gen.generate_report(run_id=run_id, store=store, output_path=output_path)
@@ -1862,6 +1976,19 @@ def sweep_run(
              "replay proxy",
     ),
     llm_mode: str = typer.Option("replay", "--llm-mode", help="replay | off | record"),
+    command_wait: str = typer.Option(
+        "fixed", "--command-wait",
+        help="Terminus-2 command wait: fixed (stock: sleep the model's duration) | "
+             "completion (wait for each shell command to finish; use for "
+             "cross-CPU comparisons). Record and replay must match."),
+    on_divergence: str = typer.Option(
+        "abort", "--on-divergence",
+        help="Replay: abort (fail a trial whose command output differs from the "
+             "recording) | flag (keep going, mark the cell invalid)"),
+    allow_unverified_fixture: bool = typer.Option(
+        False, "--allow-unverified-fixture",
+        help="Replay a legacy fixture with no observation fingerprints "
+             "(cells are marked unverified/invalid)"),
     basis: str = typer.Option(
         "physical_cores", "--basis", help="Density basis: physical_cores | logical_cpus",
     ),
@@ -1961,6 +2088,9 @@ def sweep_run(
         emon=emon,
         force_build=force_build,
         **({} if output_dir is None else {"output_dir": output_dir}),
+        command_wait=command_wait,
+        on_divergence=on_divergence,
+        allow_unverified_fixture=allow_unverified_fixture,
     )
 
     # Fail before doing any work, with the remedy, rather than partway through.

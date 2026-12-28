@@ -11,7 +11,7 @@
 Wraps Intel PerfSpect's `metrics` subcommand to collect TMA (Top-down
 Microarchitecture Analysis), cache behavior and memory bandwidth during
 benchmark spans. It collects no power or energy metric — see
-:mod:`agentsysperf.measurements.perfspect.measurement`.
+:mod:`agentsysperf_intel.measurements.perfspect.measurement`.
 
 See ``measurement`` for the PerfSpect and TMA references the collection
 settings and metric interpretation are based on.

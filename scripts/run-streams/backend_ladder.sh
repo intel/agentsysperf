@@ -26,6 +26,7 @@
 #   runs: 10 30 50 100 200 290 390 580
 #
 # Env: BACKEND NODE NODES POOL N_VALUES STREAM_MULTIPLE TIMEOUT TASKS FIXTURE RUN_PREFIX LOGDIR
+#      REPLAY_ARGS (more replay options, e.g. --allow-unverified-fixture)
 # FIXTURE is required: a replay fixture you recorded. None ships with the repo.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
@@ -141,7 +142,7 @@ for N in $N_VALUES; do
   echo "-- N=$N ($RUNS task runs) ..."
   START=$(date +%s)
   timeout $(( TIMEOUT * (RUNS / N + 2) + 900 )) .venv/bin/agentsysperf run-streams \
-    --slots "$N" --tasks "$TASKS" --replay "$FIXTURE" \
+    --slots "$N" --tasks "$TASKS" --replay "$FIXTURE" ${REPLAY_ARGS:-} \
     --stream-multiple "$STREAM_MULTIPLE" --timeout "$TIMEOUT" \
     --run-id "${RUN_PREFIX}_n${N}" -v > "$LOGDIR/n${N}.log" 2>&1
   RC=$?
