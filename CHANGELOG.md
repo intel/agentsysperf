@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
 
-Addresses a partner review of 1.0.1 (replay validity, platform coverage,
-uncontrolled fallbacks, vendor-specific content, integration depth). Several
-changes make previously "passing" results fail or become unscored; that is
-intended.
+A release of 1.0.0's single-host line: bug fixes, refreshed dependency pins,
+documentation corrections, and the changes from a partner review (replay
+validity, platform coverage, uncontrolled fallbacks, vendor-specific content,
+integration depth). Several of the review changes make previously "passing"
+results fail or become unscored; that is intended. **Read *Upgrade notes*
+before upgrading:** existing replay fixtures must be re-recorded, and the Intel
+components are now a separate plugin.
 
 ### Changed — replay validity
 
@@ -105,12 +108,6 @@ intended.
   `agentsysperf.benchmarks` entry points (previously only `synthetic_cpu` and
   `terminal-bench`); constructor arguments via `-A KEY=VALUE`.
 
-## 1.0.1
-
-A maintenance release of 1.0.0: bug fixes, refreshed dependency pins and
-documentation corrections. The plugin protocols and the `agentsysperf`
-commands are unchanged.
-
 ### Fixed
 
 - **Concurrent runs** (`run-streams --slots N`): the node-wide layers
@@ -188,6 +185,17 @@ commands are unchanged.
 
 ### Upgrade notes
 
+- **Re-record replay fixtures.** A fixture recorded before 1.0.1 has no
+  observation fingerprints and is refused; `--allow-unverified-fixture` replays
+  it and stores the run as invalid.
+- **On Intel hosts, install the Intel plugin** (`pip install -e plugins/intel`)
+  for PerfSpect, the AMX profiles and the PowerPoint report, and import them
+  from `agentsysperf_intel`.
+- **Terminal-Bench tasks without a sandbox are refused.** Set
+  `AGENTSYSPERF_ALLOW_HOST_EXEC=1` only where running LLM-generated commands on
+  the host is acceptable.
+- **SWE-bench and tau-bench pass rates are not comparable with 1.0.0's**, which
+  could count unscored fallback results as passes.
 - Langfuse compose: export `LANGFUSE_NEXTAUTH_SECRET` and `LANGFUSE_SALT`
   before `docker compose up` (`openssl rand -base64 32` for each), and keep
   them stable: SALT hashes the stored API keys. If you kept the old public
