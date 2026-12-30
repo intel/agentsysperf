@@ -58,7 +58,7 @@ dependencies = [
     "python-pptx>=1.0.0",
     "matplotlib>=3.8.0",
     "seaborn>=0.13.0",
-    "pyarrow>=14.0.0",
+    "pyarrow>=26.0.1",
     "streamlit>=1.40.0",
     "plotly>=5.24.0",
 ]
